@@ -1,200 +1,106 @@
-import cv2
-import time
 import os
-import numpy as np
-import pyttsx3
-import winsound
-import requests
-
+import time
 from datetime import datetime
-from ultralytics import YOLO
 
-# =========================================================
-# TELEGRAM CONFIG
-# =========================================================
+try:
+    import winsound
+except ImportError:  # Non-Windows platforms
+    winsound = None
 
-BOT_TOKEN = "8916940301:AAEyg-E5QQrTsa-R2zvRUQ1lUF8a3fo8F5g"
-
-CHAT_ID = "8259476397"
-
-TELEGRAM_URL = (
-    f"https://api.telegram.org/bot{BOT_TOKEN}"
-)
-
-# =========================================================
-# EMERGENCY DETAILS
-# =========================================================
-
-EMERGENCY_CONTACT = "8277100200"
-
-LOCATION = "College Classroom"
-
-# =========================================================
-# LOAD YOLO MODEL
-# =========================================================
-
-model = YOLO(
-    r"C:\Users\Dheeraj c\Desktop\SnakeDetectionProject\snake_model.pt"
-)
-
-# =========================================================
-# SETTINGS
-# =========================================================
-
-CONF_THRESHOLD = 0.80
-
-ALERT_COOLDOWN = 120
+import config
 
 last_alert = 0
 
-# =========================================================
-# CREATE DETECTION FOLDER
-# =========================================================
 
-os.makedirs("detections", exist_ok=True)
-
-# =========================================================
-# VOICE ENGINE
-# =========================================================
-
-engine = pyttsx3.init()
-
-engine.setProperty('rate', 150)
-
-engine.setProperty('volume', 1.0)
-
-# =========================================================
-# START CAMERA
-# =========================================================
-
-cap = cv2.VideoCapture(0)
-
-cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-
-cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-
-print("\n" + "=" * 70)
-print("🐍 AI SNAKE EMERGENCY SYSTEM STARTED")
-print("=" * 70)
-
-print("✅ Snake Detection Enabled")
-print("✅ Telegram Alerts Enabled")
-print("✅ Voice Warning Enabled")
-print("✅ Alarm Enabled\n")
-
-# =========================================================
-# TELEGRAM MESSAGE
-# =========================================================
+def classify_risk(confidence):
+    """Return a human-readable risk label for a detection confidence."""
+    if confidence > 0.90:
+        return "HIGH RISK"
+    if confidence > 0.80:
+        return "MEDIUM RISK"
+    return "LOW RISK"
 
 
 def send_telegram_message(message):
+    """Send a text alert to the configured Telegram chat."""
+    if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
+        print("⚠️ Telegram credentials not configured; skipping text alert")
+        return False
 
     try:
+        import requests
 
-        requests.post(
-
-            f"{TELEGRAM_URL}/sendMessage",
-
+        response = requests.post(
+            f"{config.TELEGRAM_URL}/sendMessage",
             data={
-                "chat_id": CHAT_ID,
-                "text": message
-            }
+                "chat_id": config.TELEGRAM_CHAT_ID,
+                "text": message,
+            },
+            timeout=10,
         )
-
+        response.raise_for_status()
         print("✅ Telegram Message Sent")
-
+        return True
     except Exception as e:
-
         print("Telegram Message Error:", e)
-
-# =========================================================
-# TELEGRAM PHOTO
-# =========================================================
+        return False
 
 
 def send_telegram_photo(filepath, caption):
+    """Send a detection snapshot to the configured Telegram chat."""
+    if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
+        print("⚠️ Telegram credentials not configured; skipping photo alert")
+        return False
 
     try:
+        import requests
 
         with open(filepath, "rb") as photo:
-
-            requests.post(
-
-                f"{TELEGRAM_URL}/sendPhoto",
-
+            response = requests.post(
+                f"{config.TELEGRAM_URL}/sendPhoto",
                 data={
-                    "chat_id": CHAT_ID,
-                    "caption": caption
+                    "chat_id": config.TELEGRAM_CHAT_ID,
+                    "caption": caption,
                 },
-
-                files={
-                    "photo": photo
-                }
+                files={"photo": photo},
+                timeout=10,
             )
-
+            response.raise_for_status()
         print("✅ Telegram Photo Sent")
-
+        return True
     except Exception as e:
-
         print("Telegram Photo Error:", e)
-
-# =========================================================
-# ALERT FUNCTION
-# =========================================================
+        return False
 
 
-def trigger_alert(frame, confidence):
-
+def trigger_alert(frame, confidence, engine=None):
+    """Trigger local and Telegram alerts respecting the configured cooldown."""
     global last_alert
 
     now = time.time()
-
-    if now - last_alert < ALERT_COOLDOWN:
-        return
+    if now - last_alert < config.ALERT_COOLDOWN:
+        return False
 
     last_alert = now
 
-    # =====================================================
-    # SAVE IMAGE
-    # =====================================================
+    filename = None
+    if config.SAVE_DETECTIONS:
+        import cv2
 
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        os.makedirs(config.DETECTIONS_FOLDER, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = os.path.join(config.DETECTIONS_FOLDER, f"snake_{ts}.jpg")
+        cv2.imwrite(filename, frame)
+        print("\n📸 Image Saved:", filename)
 
-    filename = f"detections/snake_{ts}.jpg"
+    if config.ENABLE_SOUND_ALERT and winsound is not None:
+        winsound.Beep(1500, 1200)
 
-    cv2.imwrite(filename, frame)
+    if config.ENABLE_VOICE_ALERT and engine is not None:
+        engine.say("Warning! Snake detected nearby")
+        engine.runAndWait()
 
-    print("\n📸 Image Saved:", filename)
-
-    # =====================================================
-    # ALARM SOUND
-    # =====================================================
-
-    winsound.Beep(1500, 1200)
-
-    # =====================================================
-    # VOICE WARNING
-    # =====================================================
-
-    engine.say("Warning! Snake detected nearby")
-
-    engine.runAndWait()
-
-    # =====================================================
-    # SIMPLE RISK ANALYSIS
-    # =====================================================
-
-    if confidence > 0.90:
-
-        risk = "HIGH RISK"
-
-    elif confidence > 0.80:
-
-        risk = "MEDIUM RISK"
-
-    else:
-
-        risk = "LOW RISK"
+    risk = classify_risk(confidence)
 
     analysis = f"""
 
@@ -218,211 +124,136 @@ def trigger_alert(frame, confidence):
     print("=" * 70)
     print(analysis)
 
-    # =====================================================
-    # TELEGRAM MESSAGE
-    # =====================================================
-
     telegram_message = (
-
         f"🚨 AI SNAKE ALERT 🚨\n\n"
-
         f"🎯 Detection Confidence: {confidence:.0%}\n\n"
-
         f"⚠️ Risk Level: {risk}\n\n"
-
-        f"📍 Location: {LOCATION}\n\n"
-
+        f"📍 Location: {config.LOCATION}\n\n"
         f"🕒 Time:\n"
         f"{datetime.now().strftime('%I:%M:%S %p')}\n\n"
-
         f"📌 Safety Instructions:\n"
         f"• Stay away from snake\n"
         f"• Do not attempt handling\n"
         f"• Alert nearby people\n"
         f"• Contact wildlife rescue\n\n"
-
         f"📞 Emergency Contact:\n"
-        f"{EMERGENCY_CONTACT}"
+        f"{config.EMERGENCY_CONTACT}"
     )
 
-    # =====================================================
-    # SEND TELEGRAM TEXT
-    # =====================================================
+    send_telegram_message(telegram_message)
 
-    send_telegram_message(
-        telegram_message
-    )
-
-    # =====================================================
-    # SEND TELEGRAM PHOTO
-    # =====================================================
-
-    send_telegram_photo(
-        filename,
-        "🚨 Snake Detection Image"
-    )
+    if filename is not None:
+        send_telegram_photo(filename, "🚨 Snake Detection Image")
 
     print("\n✅ Telegram Alert Sent")
-
-# =========================================================
-# MAIN LOOP
-# =========================================================
+    return True
 
 
-while True:
+def main():
+    """Run the real-time camera snake detection loop."""
+    import cv2
+    import numpy as np
+    import pyttsx3
+    from ultralytics import YOLO
 
-    ret, frame = cap.read()
+    model = YOLO(config.MODEL_PATH)
 
-    if not ret:
+    if config.SAVE_DETECTIONS:
+        os.makedirs(config.DETECTIONS_FOLDER, exist_ok=True)
 
-        print("❌ Camera Error")
+    engine = None
+    if config.ENABLE_VOICE_ALERT:
+        engine = pyttsx3.init()
+        engine.setProperty("rate", 150)
+        engine.setProperty("volume", 1.0)
 
-        break
+    cap = cv2.VideoCapture(config.CAMERA_INDEX)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
 
-    # =====================================================
-    # IMAGE ENHANCEMENT
-    # =====================================================
+    print("\n" + "=" * 70)
+    print("🐍 AI SNAKE EMERGENCY SYSTEM STARTED")
+    print("=" * 70)
+    print("✅ Snake Detection Enabled")
+    print("✅ Telegram Alerts Enabled")
+    print("✅ Voice Warning Enabled")
+    print("✅ Alarm Enabled\n")
 
-    frame = cv2.convertScaleAbs(
-        frame,
-        alpha=1.2,
-        beta=15
-    )
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                print("❌ Camera Error")
+                break
 
-    kernel = np.array([
-        [0, -1, 0],
-        [-1, 5, -1],
-        [0, -1, 0]
-    ])
+            frame = cv2.convertScaleAbs(frame, alpha=1.2, beta=15)
+            kernel = np.array([
+                [0, -1, 0],
+                [-1, 5, -1],
+                [0, -1, 0],
+            ])
+            frame = cv2.filter2D(frame, -1, kernel)
 
-    frame = cv2.filter2D(
-        frame,
-        -1,
-        kernel
-    )
+            results = model(frame, conf=config.CONF_THRESHOLD, verbose=False)
 
-    # =====================================================
-    # YOLO DETECTION
-    # =====================================================
+            snake_detected = False
+            best_conf = 0.0
 
-    results = model(
-        frame,
-        conf=CONF_THRESHOLD,
-        verbose=False
-    )
+            for r in results:
+                for box in r.boxes:
+                    conf = float(box.conf[0])
+                    if conf < config.CONF_THRESHOLD:
+                        continue
 
-    snake_detected = False
+                    if conf > best_conf:
+                        best_conf = conf
+                        snake_detected = True
+                        x1, y1, x2, y2 = map(int, box.xyxy[0])
 
-    best_conf = 0
+                        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 3)
+                        cv2.putText(
+                            frame,
+                            f"SNAKE ({conf:.0%})",
+                            (x1, y1 - 10),
+                            cv2.FONT_HERSHEY_SIMPLEX,
+                            0.9,
+                            (0, 0, 255),
+                            2,
+                        )
 
-    for r in results:
+            cv2.rectangle(frame, (0, 0), (config.CAMERA_WIDTH, 60), (0, 0, 0), -1)
 
-        for box in r.boxes:
-
-            conf = float(box.conf[0])
-
-            if conf < CONF_THRESHOLD:
-                continue
-
-            if conf > best_conf:
-
-                best_conf = conf
-
-                snake_detected = True
-
-                x1, y1, x2, y2 = map(
-                    int,
-                    box.xyxy[0]
-                )
-
-                # =============================================
-                # DRAW DETECTION BOX
-                # =============================================
-
-                cv2.rectangle(
-                    frame,
-                    (x1, y1),
-                    (x2, y2),
-                    (0, 0, 255),
-                    3
-                )
-
-                text = (
-                    f"SNAKE ({conf:.0%})"
-                )
-
+            if snake_detected:
                 cv2.putText(
                     frame,
-                    text,
-                    (x1, y1 - 10),
+                    "🚨 SNAKE DETECTED",
+                    (20, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    1,
+                    (0, 0, 255),
+                    2,
+                )
+                trigger_alert(frame, best_conf, engine=engine)
+            else:
+                cv2.putText(
+                    frame,
+                    "🟢 Monitoring... No Snake Detected",
+                    (20, 40),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.9,
-                    (0, 0, 255),
-                    2
+                    (0, 255, 0),
+                    2,
                 )
 
-    # =====================================================
-    # STATUS BAR
-    # =====================================================
+            cv2.imshow("🐍 AI Snake Emergency Detection System", frame)
 
-    cv2.rectangle(
-        frame,
-        (0, 0),
-        (1280, 60),
-        (0, 0, 0),
-        -1
-    )
+            if (cv2.waitKey(1) & 0xFF) == ord("q"):
+                break
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
+        print("\n✅ System Closed")
 
-    if snake_detected:
 
-        cv2.putText(
-            frame,
-            "🚨 SNAKE DETECTED",
-            (20, 40),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            1,
-            (0, 0, 255),
-            2
-        )
-
-        trigger_alert(
-            frame,
-            best_conf
-        )
-
-    else:
-
-        cv2.putText(
-            frame,
-            "🟢 Monitoring... No Snake Detected",
-            (20, 40),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.9,
-            (0, 255, 0),
-            2
-        )
-
-    # =====================================================
-    # SHOW WINDOW
-    # =====================================================
-
-    cv2.imshow(
-        "🐍 AI Snake Emergency Detection System",
-        frame
-    )
-
-    key = cv2.waitKey(1) & 0xFF
-
-    if key == ord('q'):
-
-        break
-
-# =========================================================
-# CLEANUP
-# =========================================================
-
-cap.release()
-
-cv2.destroyAllWindows()
-
-print("\n✅ System Closed")
+if __name__ == "__main__":
+    main()
