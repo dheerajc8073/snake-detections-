@@ -1,5 +1,8 @@
+import argparse
+import json
 import logging
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -12,13 +15,20 @@ except ImportError:  # Non-Windows platforms
 import requests
 
 import config
+from utils.detection import (
+    IMAGE_EXTENSIONS,
+    SAFETY_INSTRUCTIONS,
+    VIDEO_EXTENSIONS,
+    SnakeDetectionService,
+    classify_risk,
+)
 
 logger = logging.getLogger("snake_detector")
 last_alert = 0.0
 
 
 def setup_logging():
-    """Configure file and console logging using config settings."""
+    """Configure file logging using config settings."""
     level = logging.DEBUG if config.DEBUG or config.VERBOSE else logging.INFO
     logger.setLevel(level)
 
@@ -41,15 +51,6 @@ def setup_logging():
         print(f"⚠️ Could not initialize file logging: {exc}")
 
     return logger
-
-
-def classify_risk(confidence):
-    """Return a human-readable risk label for a detection confidence."""
-    if confidence > 0.90:
-        return "HIGH RISK"
-    if confidence > 0.80:
-        return "MEDIUM RISK"
-    return "LOW RISK"
 
 
 def send_telegram_message(message):
@@ -147,6 +148,7 @@ def trigger_alert(frame, confidence, engine=None):
             logger.warning("Voice alert failed: %s", exc)
 
     risk = classify_risk(confidence)
+    instructions_block = "\n".join(f"• {item}" for item in SAFETY_INSTRUCTIONS)
 
     analysis = f"""
 
@@ -157,11 +159,7 @@ def trigger_alert(frame, confidence, engine=None):
 🎯 Confidence: {confidence:.0%}
 
 📌 Safety Instructions:
-• Stay away from snake
-• Do not attempt handling
-• Alert nearby people
-• Contact wildlife rescue
-• Maintain safe distance
+{instructions_block}
 
 """
 
@@ -173,6 +171,9 @@ def trigger_alert(frame, confidence, engine=None):
 
     telegram_sent = False
     if config.ENABLE_TELEGRAM_ALERT:
+        telegram_instructions = "\n".join(
+            f"• {item}" for item in SAFETY_INSTRUCTIONS[:4]
+        )
         telegram_message = (
             f"🚨 AI SNAKE ALERT 🚨\n\n"
             f"🎯 Detection Confidence: {confidence:.0%}\n\n"
@@ -181,10 +182,7 @@ def trigger_alert(frame, confidence, engine=None):
             f"🕒 Time:\n"
             f"{datetime.now().strftime('%I:%M:%S %p')}\n\n"
             f"📌 Safety Instructions:\n"
-            f"• Stay away from snake\n"
-            f"• Do not attempt handling\n"
-            f"• Alert nearby people\n"
-            f"• Contact wildlife rescue\n\n"
+            f"{telegram_instructions}\n\n"
             f"📞 Emergency Contact:\n"
             f"{config.EMERGENCY_CONTACT}"
         )
@@ -201,17 +199,18 @@ def trigger_alert(frame, confidence, engine=None):
     return True
 
 
-def _draw_detections(frame, results):
+def _draw_detections(frame, results, conf_threshold=None):
     """Draw bounding boxes for all detections above threshold and return best confidence."""
     import cv2
 
+    threshold = config.CONF_THRESHOLD if conf_threshold is None else conf_threshold
     snake_detected = False
     best_conf = 0.0
 
     for result in results:
         for box in result.boxes:
             conf = float(box.conf[0])
-            if conf < config.CONF_THRESHOLD:
+            if conf < threshold:
                 continue
 
             snake_detected = True
@@ -233,15 +232,52 @@ def _draw_detections(frame, results):
     return snake_detected, best_conf
 
 
-def main():
-    """Run the real-time camera snake detection loop."""
+def build_arg_parser():
+    """Build the CLI argument parser for snake_detector.py."""
+    parser = argparse.ArgumentParser(
+        description="AI Snake Detection System (webcam, image, or video)"
+    )
+    parser.add_argument(
+        "--source",
+        default=str(config.CAMERA_INDEX),
+        help="Camera index (e.g. 0) or path to an image/video file.",
+    )
+    parser.add_argument(
+        "--conf",
+        type=float,
+        default=None,
+        help="Override confidence threshold (0.0 - 1.0).",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Optional output path when running on an image or video file.",
+    )
+    parser.add_argument(
+        "--stride",
+        type=int,
+        default=1,
+        help="Process every Nth frame when analyzing a video file.",
+    )
+    parser.add_argument(
+        "--no-display",
+        action="store_true",
+        help="Run webcam monitoring without opening an OpenCV GUI window.",
+    )
+    parser.add_argument(
+        "--validate-config",
+        action="store_true",
+        help="Validate environment/config settings and exit.",
+    )
+    return parser
+
+
+def _run_camera_loop(camera_index, conf_threshold, no_display=False):
+    """Run real-time detection on a camera stream."""
     import cv2
     import numpy as np
     import pyttsx3
     from ultralytics import YOLO
-
-    setup_logging()
-    config.create_directories()
 
     model = YOLO(config.MODEL_PATH)
 
@@ -255,10 +291,10 @@ def main():
             logger.warning("Could not initialize voice engine: %s", exc)
             engine = None
 
-    cap = cv2.VideoCapture(config.CAMERA_INDEX)
+    cap = cv2.VideoCapture(camera_index)
     if not cap.isOpened():
-        logger.error("Unable to open camera index %s", config.CAMERA_INDEX)
-        raise RuntimeError(f"Unable to open camera index {config.CAMERA_INDEX}")
+        logger.error("Unable to open camera index %s", camera_index)
+        raise RuntimeError(f"Unable to open camera index {camera_index}")
 
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
@@ -299,8 +335,10 @@ def main():
             frame = cv2.convertScaleAbs(frame, alpha=1.2, beta=15)
             frame = cv2.filter2D(frame, -1, kernel)
 
-            results = model(frame, conf=config.CONF_THRESHOLD, verbose=False)
-            snake_detected, best_conf = _draw_detections(frame, results)
+            results = model(frame, conf=conf_threshold, verbose=False)
+            snake_detected, best_conf = _draw_detections(
+                frame, results, conf_threshold=conf_threshold
+            )
 
             frame_width = frame.shape[1]
             cv2.rectangle(frame, (0, 0), (frame_width, 60), (0, 0, 0), -1)
@@ -327,16 +365,77 @@ def main():
                     2,
                 )
 
-            cv2.imshow("🐍 AI Snake Emergency Detection System", frame)
-
-            if (cv2.waitKey(1) & 0xFF) == ord("q"):
-                break
+            if not no_display:
+                cv2.imshow("🐍 AI Snake Emergency Detection System", frame)
+                if (cv2.waitKey(1) & 0xFF) == ord("q"):
+                    break
     finally:
         cap.release()
-        cv2.destroyAllWindows()
+        if not no_display:
+            cv2.destroyAllWindows()
         print("\n✅ System Closed")
         logger.info("Snake detection system closed")
 
 
+def main(argv=None):
+    """CLI entrypoint for webcam, image, or video snake detection."""
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    setup_logging()
+    config.create_directories()
+
+    if args.validate_config:
+        errors = config.validate_config()
+        if errors:
+            for err in errors:
+                print(err)
+            return 1
+        print("✅ Configuration validation passed!")
+        return 0
+
+    conf_threshold = (
+        config.CONF_THRESHOLD if args.conf is None else args.conf
+    )
+    if not (0.0 <= conf_threshold <= 1.0):
+        print(f"❌ --conf must be between 0.0 and 1.0, got {conf_threshold}")
+        return 1
+
+    source = str(args.source).strip()
+    if source.isdigit():
+        _run_camera_loop(
+            camera_index=int(source),
+            conf_threshold=conf_threshold,
+            no_display=args.no_display,
+        )
+        return 0
+
+    source_path = Path(source)
+    suffix = source_path.suffix.lower()
+    service = SnakeDetectionService(conf_threshold=conf_threshold)
+
+    if suffix in IMAGE_EXTENSIONS:
+        result = service.detect_image_file(
+            source_path,
+            output_path=args.output,
+            conf_threshold=conf_threshold,
+        )
+        print(json.dumps(result.to_dict(), indent=2))
+        return 0
+
+    if suffix in VIDEO_EXTENSIONS:
+        result = service.detect_video_file(
+            source_path,
+            output_path=args.output,
+            conf_threshold=conf_threshold,
+            frame_stride=args.stride,
+        )
+        print(json.dumps(result.to_dict(), indent=2))
+        return 0
+
+    print(f"❌ Unsupported source: {source}")
+    return 1
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
