@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Snake Detection &amp; Wildlife Safety Monitor</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">🐍</span>
+      <div>
+        <h1>AI Snake Detection Monitor</h1>
+        <p class="subtitle">Real-time YOLOv8 Wildlife Safety &amp; Alert System</p>
+      </div>
+    </div>
+    <div class="status-pill" id="health-pill" role="status" aria-live="polite">
+      <span class="status-dot" id="health-dot"></span>
+      <span id="health-text">Checking system...</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid" aria-label="Detection Statistics">
+      <article class="kpi-card">
+        <span class="kpi-label">Total Detections</span>
+        <strong class="kpi-value" id="stat-total">0</strong>
+      </article>
+      <article class="kpi-card kpi-danger">
+        <span class="kpi-label">High Risk Alerts</span>
+        <strong class="kpi-value" id="stat-high">0</strong>
+      </article>
+      <article class="kpi-card kpi-warn">
+        <span class="kpi-label">Medium Risk</span>
+        <strong class="kpi-value" id="stat-medium">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Peak Confidence</span>
+        <strong class="kpi-value" id="stat-peak">0%</strong>
+      </article>
+    </section>
+
+    <section class="workspace-grid">
+      <div class="panel">
+        <div class="tabs" role="tablist" aria-label="Detection Modes">
+          <button class="tab active" role="tab" aria-selected="true" data-tab="image">Image Scan</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="video">Video Scan</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="webcam">Live Camera</button>
+        </div>
+
+        <div class="control-row">
+          <label for="conf-slider">
+            Confidence Threshold: <strong id="conf-value">80%</strong>
+          </label>
+          <input id="conf-slider" type="range" min="10" max="99" value="80" />
+        </div>
+
+        <!-- Image Mode -->
+        <div class="tab-panel active" id="panel-image">
+          <div class="dropzone" id="image-dropzone" tabindex="0" role="button" aria-label="Upload image for snake detection">
+            <input type="file" id="image-input" accept="image/*" hidden />
+            <p class="drop-title">Drop an image here or click to browse</p>
+            <p class="drop-hint">Supports JPG, PNG, WebP, BMP</p>
+          </div>
+          <div class="actions-row">
+            <button class="btn btn-primary" id="run-image-btn" disabled>Analyze Image</button>
+            <span class="file-name" id="image-file-name">No file selected</span>
+          </div>
+        </div>
+
+        <!-- Video Mode -->
+        <div class="tab-panel" id="panel-video">
+          <div class="dropzone" id="video-dropzone" tabindex="0" role="button" aria-label="Upload video for snake detection">
+            <input type="file" id="video-input" accept="video/*" hidden />
+            <p class="drop-title">Drop a video file here or click to browse</p>
+            <p class="drop-hint">Supports MP4, AVI, MOV, MKV, WebM</p>
+          </div>
+          <div class="control-row">
+            <label for="stride-input">Frame Stride (analyze every Nth frame):</label>
+            <input id="stride-input" type="number" min="1" max="60" value="5" />
+          </div>
+          <div class="actions-row">
+            <button class="btn btn-primary" id="run-video-btn" disabled>Analyze Video</button>
+            <span class="file-name" id="video-file-name">No video selected</span>
+          </div>
+        </div>
+
+        <!-- Webcam Mode -->
+        <div class="tab-panel" id="panel-webcam">
+          <div class="actions-row">
+            <button class="btn btn-primary" id="start-browser-cam-btn">Start Browser Camera</button>
+            <button class="btn btn-secondary" id="stop-browser-cam-btn" disabled>Stop</button>
+            <button class="btn btn-secondary" id="toggle-server-stream-btn">Use Server /webcam Stream</button>
+          </div>
+          <div class="camera-stage">
+            <video id="webcam-video" autoplay playsinline muted hidden></video>
+            <img id="server-stream-img" alt="Server webcam MJPEG stream" hidden />
+            <p class="drop-hint" id="camera-placeholder">Choose Browser Camera or Server Stream to start live monitoring.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Results Panel -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Detection Output</h2>
+          <span class="badge badge-neutral" id="result-badge">Idle</span>
+        </div>
+
+        <div id="result-preview-wrap" class="preview-box">
+          <img id="result-image" alt="Annotated detection preview" hidden />
+          <p class="drop-hint" id="result-placeholder">Run an image, video, or camera scan to inspect bounding boxes and risk assessment.</p>
+        </div>
+
+        <div id="result-summary" class="summary-grid" hidden></div>
+        <ul id="detections-list" class="detections-list"></ul>
+        <div id="safety-box" class="safety-box" hidden>
+          <h3>Safety Instructions</h3>
+          <ul id="safety-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- History Section -->
+    <section class="panel history-panel">
+      <div class="panel-header">
+        <h2>Recent Detection History</h2>
+        <div class="actions-row">
+          <select id="risk-filter" aria-label="Filter by risk level">
+            <option value="">All Risk Levels</option>
+            <option value="HIGH RISK">High Risk</option>
+            <option value="MEDIUM RISK">Medium Risk</option>
+            <option value="LOW RISK">Low Risk</option>
+          </select>
+          <a class="btn btn-secondary" href="/detections/export" download="snake_detections.csv">Export CSV</a>
+          <button class="btn btn-danger" id="clear-history-btn">Clear</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Source</th>
+              <th>Risk</th>
+              <th>Confidence</th>
+              <th>Count</th>
+              <th>Location</th>
+              <th>Snapshot</th>
+            </tr>
+          </thead>
+          <tbody id="history-tbody">
+            <tr>
+              <td colspan="7" class="empty-cell">No detections recorded yet.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/script.js"></script>
+</body>
+</html>
