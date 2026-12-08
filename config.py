@@ -130,6 +130,9 @@ SAVE_DETECTIONS = _get_bool("SAVE_DETECTIONS", True)
 LOGS_FOLDER = os.getenv("LOGS_FOLDER", "logs")
 """Folder for System Logs"""
 
+HISTORY_DB_PATH = os.getenv("HISTORY_DB_PATH", "logs/detections.db")
+"""Path to SQLite Detection History Database"""
+
 # =========================================================
 # ALERT CONFIGURATION
 # =========================================================

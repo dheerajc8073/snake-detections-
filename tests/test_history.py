@@ -1,0 +1,112 @@
+import csv
+import io
+from unittest.mock import patch
+
+import pytest
+
+import config
+import snake_detector
+from utils.history import DetectionHistoryStore
+
+
+def test_record_list_and_filter_detections(tmp_path):
+    store = DetectionHistoryStore(tmp_path / "detections.db")
+    r1 = store.record_detection(
+        source="webcam",
+        confidence=0.95,
+        risk_level="HIGH RISK",
+        detections_count=2,
+        location="North Gate",
+        snapshot_path="detections/s1.jpg",
+        alert_sent=True,
+    )
+    r2 = store.record_detection(
+        source="image",
+        confidence=0.84,
+        risk_level="MEDIUM RISK",
+        detections_count=1,
+        location="Garden",
+        snapshot_path=None,
+        alert_sent=False,
+    )
+
+    all_records = store.list_detections()
+    assert [r.id for r in all_records] == [r2.id, r1.id]
+
+    high_only = store.list_detections(risk_level="high risk")
+    assert len(high_only) == 1
+    assert high_only[0].id == r1.id
+
+    image_only = store.list_detections(source="image")
+    assert len(image_only) == 1
+    assert image_only[0].id == r2.id
+
+
+def test_stats_and_csv_export_and_clear(tmp_path):
+    store = DetectionHistoryStore(tmp_path / "detections.db")
+    empty_stats = store.get_stats()
+    assert empty_stats["total_detections"] == 0
+    assert empty_stats["average_confidence"] == 0.0
+
+    store.record_detection(
+        source="webcam",
+        confidence=0.92,
+        risk_level="HIGH RISK",
+        alert_sent=True,
+    )
+    store.record_detection(
+        source="image",
+        confidence=0.76,
+        risk_level="LOW RISK",
+        alert_sent=False,
+    )
+
+    stats = store.get_stats()
+    assert stats["total_detections"] == 2
+    assert stats["high_risk_count"] == 1
+    assert stats["medium_risk_count"] == 0
+    assert stats["low_risk_count"] == 1
+    assert stats["alerts_sent_count"] == 1
+    assert stats["peak_confidence"] == 0.92
+    assert stats["average_confidence"] == 0.84
+    assert stats["latest_detection_at"] is not None
+
+    csv_text = store.export_csv()
+    rows = list(csv.DictReader(io.StringIO(csv_text)))
+    assert len(rows) == 2
+    assert rows[0]["source"] == "image"
+
+    deleted = store.clear_history()
+    assert deleted == 2
+    assert store.get_stats()["total_detections"] == 0
+
+
+def test_list_detections_validates_pagination(tmp_path):
+    store = DetectionHistoryStore(tmp_path / "detections.db")
+    with pytest.raises(ValueError, match="limit"):
+        store.list_detections(limit=0)
+    with pytest.raises(ValueError, match="offset"):
+        store.list_detections(offset=-1)
+
+
+def test_trigger_alert_records_to_history_store(tmp_path):
+    snake_detector.last_alert = 0
+    store = DetectionHistoryStore(tmp_path / "alert.db")
+
+    with (
+        patch.object(config, "SAVE_DETECTIONS", False),
+        patch.object(config, "ENABLE_SOUND_ALERT", False),
+        patch.object(config, "ENABLE_VOICE_ALERT", False),
+        patch.object(config, "ENABLE_TELEGRAM_ALERT", False),
+        patch.object(config, "ENABLE_TELEGRAM_PHOTO", False),
+    ):
+        assert snake_detector.trigger_alert(
+            frame=object(),
+            confidence=0.94,
+            history_store=store,
+        )
+
+    records = store.list_detections()
+    assert len(records) == 1
+    assert records[0].risk_level == "HIGH RISK"
+    assert records[0].source == "webcam"
