@@ -62,7 +62,11 @@ class SnakeDetectorTests(unittest.TestCase):
             patch.object(config, "ENABLE_TELEGRAM_ALERT", True),
             patch.object(config, "ALERT_COOLDOWN", 120),
             patch("snake_detector.send_telegram_message", return_value=True) as mock_msg,
-            patch("snake_detector.time.time", side_effect=[1000.0, 1050.0]),
+            patch.object(
+                snake_detector,
+                "time",
+                types.SimpleNamespace(time=MagicMock(side_effect=[1000.0, 1050.0])),
+            ),
         ):
             self.assertTrue(snake_detector.trigger_alert(frame=object(), confidence=0.92))
             self.assertFalse(snake_detector.trigger_alert(frame=object(), confidence=0.92))
