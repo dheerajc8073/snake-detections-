@@ -170,6 +170,19 @@ VERBOSE = _get_bool("VERBOSE", False)
 """Verbose Logging"""
 
 # =========================================================
+# API CONFIGURATION
+# =========================================================
+
+API_HOST = os.getenv("API_HOST", "0.0.0.0")
+"""FastAPI Bind Host"""
+
+API_PORT = _get_int("API_PORT", 8000)
+"""FastAPI Bind Port"""
+
+MAX_UPLOAD_MB = _get_int("MAX_UPLOAD_MB", 25)
+"""Maximum Upload Size in Megabytes"""
+
+# =========================================================
 # UTILITY FUNCTIONS
 # =========================================================
 
@@ -230,6 +243,12 @@ def validate_config():
         errors.append(
             f"❌ VOICE_VOLUME must be between 0.0 and 1.0, got {VOICE_VOLUME}"
         )
+
+    if not (1 <= API_PORT <= 65535):
+        errors.append(f"❌ API_PORT must be between 1 and 65535, got {API_PORT}")
+
+    if MAX_UPLOAD_MB <= 0:
+        errors.append(f"❌ MAX_UPLOAD_MB must be positive, got {MAX_UPLOAD_MB}")
 
     return errors
 
