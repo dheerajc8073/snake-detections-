@@ -146,6 +146,7 @@ def test_cli_image_source_and_validate_config(tmp_path, capsys):
 
     with patch("snake_detector.SnakeDetectionService") as mock_service_cls:
         mock_instance = mock_service_cls.return_value
+        mock_instance.detect_image_file.return_value.snake_detected = False
         mock_instance.detect_image_file.return_value.to_dict.return_value = {
             "snake_detected": False,
             "detections_count": 0,

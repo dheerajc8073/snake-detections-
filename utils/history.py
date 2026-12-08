@@ -1,0 +1,231 @@
+"""SQLite-backed detection history store, analytics summary, and CSV export."""
+
+from __future__ import annotations
+
+import csv
+import io
+import sqlite3
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import config
+
+
+@dataclass
+class DetectionRecord:
+    """Single persisted snake detection event."""
+
+    id: int
+    created_at: str
+    source: str
+    confidence: float
+    risk_level: str
+    detections_count: int
+    location: str
+    snapshot_path: str | None
+    alert_sent: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize detection record to a dictionary."""
+        return asdict(self)
+
+
+class DetectionHistoryStore:
+    """Manage persistent snake detection events in SQLite."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        self.db_path = Path(db_path or config.HISTORY_DB_PATH)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS detections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    confidence REAL NOT NULL,
+                    risk_level TEXT NOT NULL,
+                    detections_count INTEGER NOT NULL DEFAULT 1,
+                    location TEXT NOT NULL,
+                    snapshot_path TEXT,
+                    alert_sent INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.commit()
+
+    @staticmethod
+    def _row_to_record(row: sqlite3.Row) -> DetectionRecord:
+        return DetectionRecord(
+            id=int(row["id"]),
+            created_at=str(row["created_at"]),
+            source=str(row["source"]),
+            confidence=float(row["confidence"]),
+            risk_level=str(row["risk_level"]),
+            detections_count=int(row["detections_count"]),
+            location=str(row["location"]),
+            snapshot_path=row["snapshot_path"],
+            alert_sent=bool(row["alert_sent"]),
+        )
+
+    def record_detection(
+        self,
+        *,
+        source: str,
+        confidence: float,
+        risk_level: str,
+        detections_count: int = 1,
+        location: str | None = None,
+        snapshot_path: str | None = None,
+        alert_sent: bool = False,
+        created_at: str | None = None,
+    ) -> DetectionRecord:
+        """Persist a new detection event and return the created record."""
+        timestamp = created_at or datetime.now(UTC).isoformat()
+        resolved_location = config.LOCATION if location is None else location
+
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO detections (
+                    created_at,
+                    source,
+                    confidence,
+                    risk_level,
+                    detections_count,
+                    location,
+                    snapshot_path,
+                    alert_sent
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    timestamp,
+                    source,
+                    round(float(confidence), 4),
+                    risk_level,
+                    int(detections_count),
+                    resolved_location,
+                    snapshot_path,
+                    1 if alert_sent else 0,
+                ),
+            )
+            conn.commit()
+            record_id = int(cursor.lastrowid)
+
+        return DetectionRecord(
+            id=record_id,
+            created_at=timestamp,
+            source=source,
+            confidence=round(float(confidence), 4),
+            risk_level=risk_level,
+            detections_count=int(detections_count),
+            location=resolved_location,
+            snapshot_path=snapshot_path,
+            alert_sent=bool(alert_sent),
+        )
+
+    def list_detections(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        risk_level: str | None = None,
+        source: str | None = None,
+    ) -> list[DetectionRecord]:
+        """Return detection records ordered newest-first with optional filters."""
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        if offset < 0:
+            raise ValueError(f"offset must be >= 0, got {offset}")
+
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if risk_level:
+            clauses.append("risk_level = ?")
+            params.append(risk_level.upper())
+
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        query = (
+            f"SELECT * FROM detections {where_sql} "
+            "ORDER BY id DESC LIMIT ? OFFSET ?"
+        )
+        params.extend([limit, offset])
+
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+
+        return [self._row_to_record(row) for row in rows]
+
+    def get_stats(self) -> dict[str, Any]:
+        """Compute summary statistics across all recorded detections."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_detections,
+                    SUM(CASE WHEN risk_level = 'HIGH RISK' THEN 1 ELSE 0 END) AS high_risk_count,
+                    SUM(CASE WHEN risk_level = 'MEDIUM RISK' THEN 1 ELSE 0 END) AS medium_risk_count,
+                    SUM(CASE WHEN risk_level = 'LOW RISK' THEN 1 ELSE 0 END) AS low_risk_count,
+                    AVG(confidence) AS average_confidence,
+                    MAX(confidence) AS peak_confidence,
+                    SUM(CASE WHEN alert_sent = 1 THEN 1 ELSE 0 END) AS alerts_sent_count,
+                    MAX(created_at) AS latest_detection_at
+                FROM detections
+                """
+            ).fetchone()
+
+        total = int(row["total_detections"] or 0)
+        return {
+            "total_detections": total,
+            "high_risk_count": int(row["high_risk_count"] or 0),
+            "medium_risk_count": int(row["medium_risk_count"] or 0),
+            "low_risk_count": int(row["low_risk_count"] or 0),
+            "average_confidence": round(float(row["average_confidence"] or 0.0), 4),
+            "peak_confidence": round(float(row["peak_confidence"] or 0.0), 4),
+            "alerts_sent_count": int(row["alerts_sent_count"] or 0),
+            "latest_detection_at": row["latest_detection_at"],
+        }
+
+    def clear_history(self) -> int:
+        """Delete all recorded detections and return the number of deleted rows."""
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM detections")
+            conn.commit()
+            return int(cursor.rowcount)
+
+    def export_csv(self) -> str:
+        """Export all detection records as a CSV string."""
+        records = self.list_detections(limit=100000, offset=0)
+        fieldnames = [
+            "id",
+            "created_at",
+            "source",
+            "confidence",
+            "risk_level",
+            "detections_count",
+            "location",
+            "snapshot_path",
+            "alert_sent",
+        ]
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+        writer.writeheader()
+        for record in records:
+            writer.writerow(record.to_dict())
+        return buffer.getvalue()

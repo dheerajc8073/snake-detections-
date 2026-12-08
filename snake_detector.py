@@ -22,6 +22,7 @@ from utils.detection import (
     SnakeDetectionService,
     classify_risk,
 )
+from utils.history import DetectionHistoryStore
 
 logger = logging.getLogger("snake_detector")
 last_alert = 0.0
@@ -120,7 +121,7 @@ def save_detection_frame(frame):
     return filename
 
 
-def trigger_alert(frame, confidence, engine=None):
+def trigger_alert(frame, confidence, engine=None, history_store=None):
     """Trigger local and Telegram alerts respecting the configured cooldown."""
     global last_alert
 
@@ -195,6 +196,16 @@ def trigger_alert(frame, confidence, engine=None):
 
     if telegram_sent:
         print("\n✅ Telegram Alert Sent")
+
+    if history_store is not None:
+        history_store.record_detection(
+            source="webcam",
+            confidence=confidence,
+            risk_level=risk,
+            detections_count=1,
+            snapshot_path=filename,
+            alert_sent=telegram_sent,
+        )
 
     return True
 
@@ -280,6 +291,7 @@ def _run_camera_loop(camera_index, conf_threshold, no_display=False):
     from ultralytics import YOLO
 
     model = YOLO(config.MODEL_PATH)
+    history_store = DetectionHistoryStore()
 
     engine = None
     if config.ENABLE_VOICE_ALERT:
@@ -353,7 +365,7 @@ def _run_camera_loop(camera_index, conf_threshold, no_display=False):
                     (0, 0, 255),
                     2,
                 )
-                trigger_alert(frame, best_conf, engine=engine)
+                trigger_alert(frame, best_conf, engine=engine, history_store=history_store)
             else:
                 cv2.putText(
                     frame,
@@ -420,6 +432,15 @@ def main(argv=None):
             output_path=args.output,
             conf_threshold=conf_threshold,
         )
+        if result.snake_detected:
+            DetectionHistoryStore().record_detection(
+                source="image",
+                confidence=result.highest_confidence,
+                risk_level=result.risk_level,
+                detections_count=len(result.detections),
+                snapshot_path=args.output,
+                alert_sent=False,
+            )
         print(json.dumps(result.to_dict(), indent=2))
         return 0
 
@@ -430,6 +451,15 @@ def main(argv=None):
             conf_threshold=conf_threshold,
             frame_stride=args.stride,
         )
+        if result.detections_found > 0:
+            DetectionHistoryStore().record_detection(
+                source="video",
+                confidence=result.peak_confidence,
+                risk_level=result.risk_level,
+                detections_count=result.detections_found,
+                snapshot_path=result.output_video,
+                alert_sent=False,
+            )
         print(json.dumps(result.to_dict(), indent=2))
         return 0
 
