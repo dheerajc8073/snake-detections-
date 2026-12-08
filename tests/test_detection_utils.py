@@ -1,0 +1,159 @@
+import io
+import json
+import sys
+import types
+from unittest.mock import MagicMock, patch
+
+import pytest
+from PIL import Image
+
+import snake_detector
+from utils.detection import (
+    Detection,
+    SnakeDetectionService,
+    annotate_pil_image,
+    parse_yolo_results,
+)
+
+
+def _make_jpeg_bytes(width: int = 120, height: int = 90) -> bytes:
+    img = Image.new("RGB", (width, height), color=(30, 80, 40))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _fake_model(detections_spec):
+    """Create a callable mock YOLO model returning boxes from detections_spec."""
+    boxes = [
+        types.SimpleNamespace(
+            conf=[conf],
+            cls=[cls_id],
+            xyxy=[bbox],
+        )
+        for cls_id, conf, bbox in detections_spec
+    ]
+    result = types.SimpleNamespace(boxes=boxes, names={0: "snake"})
+    model = MagicMock(return_value=[result])
+    model.names = {0: "snake"}
+    return model
+
+
+def test_parse_yolo_results_filters_and_sorts():
+    boxes = [
+        types.SimpleNamespace(conf=[0.82], cls=[0], xyxy=[[10, 10, 40, 40]]),
+        types.SimpleNamespace(conf=[0.45], cls=[0], xyxy=[[0, 0, 10, 10]]),
+        types.SimpleNamespace(conf=[0.95], cls=[0], xyxy=[[20, 20, 60, 60]]),
+    ]
+    raw = [types.SimpleNamespace(boxes=boxes, names={0: "cobra"})]
+
+    parsed = parse_yolo_results(raw, conf_threshold=0.80)
+    assert len(parsed) == 2
+    assert parsed[0].confidence == 0.95
+    assert parsed[0].risk_level == "HIGH RISK"
+    assert parsed[0].class_name == "cobra"
+    assert parsed[1].confidence == 0.82
+    assert parsed[1].risk_level == "MEDIUM RISK"
+
+
+def test_detect_image_bytes_returns_annotated_image_and_metadata():
+    model = _fake_model([(0, 0.93, [15, 20, 95, 75])])
+    service = SnakeDetectionService(model=model, conf_threshold=0.80)
+
+    result = service.detect_image_bytes(_make_jpeg_bytes(160, 120))
+    assert result.snake_detected is True
+    assert result.highest_confidence == 0.93
+    assert result.risk_level == "HIGH RISK"
+    assert result.image_width == 160
+    assert result.image_height == 120
+    assert len(result.detections) == 1
+    assert result.annotated_image_bytes.startswith(b"\xff\xd8")
+
+    payload = result.to_dict()
+    assert payload["detections_count"] == 1
+    assert len(payload["safety_instructions"]) > 0
+
+
+def test_detect_image_bytes_rejects_empty_and_invalid_bytes():
+    service = SnakeDetectionService(model=_fake_model([]))
+
+    with pytest.raises(ValueError, match="empty"):
+        service.detect_image_bytes(b"")
+
+    with pytest.raises(ValueError, match="Invalid"):
+        service.detect_image_bytes(b"not-an-image")
+
+
+def test_detect_image_file_writes_output(tmp_path):
+    in_file = tmp_path / "input.jpg"
+    out_file = tmp_path / "out" / "annotated.jpg"
+    in_file.write_bytes(_make_jpeg_bytes())
+
+    model = _fake_model([(0, 0.88, [5, 5, 50, 50])])
+    service = SnakeDetectionService(model=model, conf_threshold=0.70)
+
+    result = service.detect_image_file(in_file, output_path=out_file)
+    assert result.snake_detected is True
+    assert out_file.is_file()
+    assert out_file.read_bytes().startswith(b"\xff\xd8")
+
+
+def test_annotate_pil_image_handles_top_edge_boxes():
+    img = Image.new("RGB", (100, 100), color=(0, 0, 0))
+    det = Detection(class_name="snake", confidence=0.91, risk_level="HIGH RISK", bbox=[2, 2, 50, 50])
+    annotated = annotate_pil_image(img, [det])
+    assert annotated.size == (100, 100)
+
+
+def test_detect_video_file_processes_frames_with_mocked_cv2(tmp_path):
+    vid = tmp_path / "sample.mp4"
+    vid.write_bytes(b"dummy")
+
+    fake_frames = [(True, "frame0"), (True, "frame1"), (True, "frame2"), (False, None)]
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cap.read.side_effect = fake_frames
+    fake_cap.get.side_effect = [30.0, 640, 480]
+
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FPS=5,
+        CAP_PROP_FRAME_WIDTH=3,
+        CAP_PROP_FRAME_HEIGHT=4,
+        FONT_HERSHEY_SIMPLEX=0,
+        VideoCapture=MagicMock(return_value=fake_cap),
+        VideoWriter_fourcc=MagicMock(return_value=0),
+        VideoWriter=MagicMock(),
+        rectangle=MagicMock(),
+        putText=MagicMock(),
+    )
+
+    model = _fake_model([(0, 0.94, [10, 10, 80, 80])])
+    service = SnakeDetectionService(model=model, conf_threshold=0.80)
+
+    with patch.dict(sys.modules, {"cv2": fake_cv2}):
+        result = service.detect_video_file(vid, frame_stride=2)
+
+    assert result.frames_processed == 2
+    assert result.detections_found == 2
+    assert result.peak_confidence == 0.94
+    assert result.risk_level == "HIGH RISK"
+    fake_cap.release.assert_called_once()
+
+
+def test_cli_image_source_and_validate_config(tmp_path, capsys):
+    img_path = tmp_path / "test.jpg"
+    img_path.write_bytes(_make_jpeg_bytes())
+
+    with patch("snake_detector.SnakeDetectionService") as mock_service_cls:
+        mock_instance = mock_service_cls.return_value
+        mock_instance.detect_image_file.return_value.to_dict.return_value = {
+            "snake_detected": False,
+            "detections_count": 0,
+        }
+        code = snake_detector.main(["--source", str(img_path), "--conf", "0.75"])
+        assert code == 0
+        captured = capsys.readouterr()
+        parsed = json.loads(captured.out)
+        assert parsed["detections_count"] == 0
+
+    assert snake_detector.main(["--conf", "1.5"]) == 1
