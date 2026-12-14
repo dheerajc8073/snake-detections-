@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import os
 import tempfile
 from collections.abc import Iterator
@@ -90,7 +92,9 @@ async def detect_image(
 
     service = _get_service(request)
     try:
-        result = service.detect_image_bytes(payload, conf_threshold=conf)
+        result = await asyncio.to_thread(
+            service.detect_image_bytes, payload, conf_threshold=conf
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -169,7 +173,8 @@ async def detect_video(
             tmp_path = tmp.name
 
         service = _get_service(request)
-        result = service.detect_video_file(
+        result = await asyncio.to_thread(
+            service.detect_video_file,
             tmp_path,
             conf_threshold=conf,
             frame_stride=stride,
@@ -180,7 +185,8 @@ async def detect_video(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         if tmp_path and os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            with contextlib.suppress(OSError):
+                os.remove(tmp_path)
 
     if result.detections_found > 0 and record_history:
         _get_history(request).record_detection(
