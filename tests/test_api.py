@@ -121,6 +121,22 @@ def test_detect_video_endpoint(tmp_path):
         assert resp.json()["detections_found"] == 3
 
 
+def test_detect_video_rejects_bad_inputs(tmp_path):
+    client, _ = _build_test_client(tmp_path, [])
+
+    bad_ext = client.post(
+        "/detect-video",
+        files={"file": ("script.py", b"print(1)", "text/plain")},
+    )
+    assert bad_ext.status_code == 400
+
+    empty_video = client.post(
+        "/detect-video",
+        files={"file": ("empty.mp4", b"", "video/mp4")},
+    )
+    assert empty_video.status_code == 400
+
+
 def test_history_export_and_clear_and_snapshot_traversal(tmp_path):
     client, history = _build_test_client(tmp_path, [])
     history.record_detection(source="api-image", confidence=0.87, risk_level="MEDIUM RISK")
