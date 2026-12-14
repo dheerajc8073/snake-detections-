@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import sqlite3
+import threading
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,15 +39,18 @@ class DetectionHistoryStore:
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = Path(db_path or config.HISTORY_DB_PATH)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS detections (
@@ -94,7 +98,7 @@ class DetectionHistoryStore:
         timestamp = created_at or datetime.now(UTC).isoformat()
         resolved_location = config.LOCATION if location is None else location
 
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO detections (
@@ -167,14 +171,14 @@ class DetectionHistoryStore:
         )
         params.extend([limit, offset])
 
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
 
         return [self._row_to_record(row) for row in rows]
 
     def get_stats(self) -> dict[str, Any]:
         """Compute summary statistics across all recorded detections."""
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             row = conn.execute(
                 """
                 SELECT
@@ -204,10 +208,16 @@ class DetectionHistoryStore:
 
     def clear_history(self) -> int:
         """Delete all recorded detections and return the number of deleted rows."""
-        with self._connect() as conn:
+        with self._lock, self._connect() as conn:
             cursor = conn.execute("DELETE FROM detections")
             conn.commit()
             return int(cursor.rowcount)
+
+    @staticmethod
+    def _escape_csv_cell(value: Any) -> Any:
+        if isinstance(value, str) and value[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+            return "'" + value
+        return value
 
     def export_csv(self) -> str:
         """Export all detection records as a CSV string."""
@@ -227,5 +237,6 @@ class DetectionHistoryStore:
         writer = csv.DictWriter(buffer, fieldnames=fieldnames)
         writer.writeheader()
         for record in records:
-            writer.writerow(record.to_dict())
+            row = {k: self._escape_csv_cell(v) for k, v in record.to_dict().items()}
+            writer.writerow(row)
         return buffer.getvalue()

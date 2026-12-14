@@ -110,3 +110,36 @@ def test_trigger_alert_records_to_history_store(tmp_path):
     assert len(records) == 1
     assert records[0].risk_level == "HIGH RISK"
     assert records[0].source == "webcam"
+
+
+def test_csv_export_escapes_formula_prefixes_and_concurrent_writes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = DetectionHistoryStore(tmp_path / "concurrent.db")
+    store.record_detection(
+        source="api-image",
+        confidence=0.91,
+        risk_level="HIGH RISK",
+        location="=CMD('calc')",
+        snapshot_path="+evil",
+    )
+
+    csv_text = store.export_csv()
+    rows = list(csv.DictReader(io.StringIO(csv_text)))
+    assert rows[0]["location"] == "'=CMD('calc')"
+    assert rows[0]["snapshot_path"] == "'+evil"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(
+            pool.map(
+                lambda i: store.record_detection(
+                    source="webcam",
+                    confidence=0.85,
+                    risk_level="MEDIUM RISK",
+                    location=f"Zone-{i}",
+                ),
+                range(8),
+            )
+        )
+
+    assert store.get_stats()["total_detections"] == 9
