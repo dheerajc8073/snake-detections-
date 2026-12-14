@@ -158,3 +158,29 @@ def test_cli_image_source_and_validate_config(tmp_path, capsys):
         assert parsed["detections_count"] == 0
 
     assert snake_detector.main(["--conf", "1.5"]) == 1
+
+
+def test_service_validates_conf_and_releases_video_capture_on_model_error(tmp_path):
+    with pytest.raises(ValueError, match="conf_threshold"):
+        SnakeDetectionService(model=_fake_model([]), conf_threshold=1.2)
+
+    vid = tmp_path / "sample.mp4"
+    vid.write_bytes(b"dummy")
+
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FPS=5,
+        CAP_PROP_FRAME_WIDTH=3,
+        CAP_PROP_FRAME_HEIGHT=4,
+        VideoCapture=MagicMock(return_value=fake_cap),
+    )
+
+    service = SnakeDetectionService(model=None, model_path=str(tmp_path / "missing.pt"))
+    with pytest.raises(ValueError, match="conf_threshold"):
+        service.detect_video_file(vid, conf_threshold=-0.1)
+
+    with patch.dict(sys.modules, {"cv2": fake_cv2}), pytest.raises(FileNotFoundError):
+        service.detect_video_file(vid)
+
+    fake_cap.release.assert_called_once()

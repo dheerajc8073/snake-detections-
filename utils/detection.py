@@ -163,6 +163,12 @@ def annotate_pil_image(image: Image.Image, detections: list[Detection]) -> Image
     return annotated
 
 
+def _validate_conf_threshold(threshold: float) -> float:
+    if not (0.0 <= threshold <= 1.0):
+        raise ValueError(f"conf_threshold must be between 0.0 and 1.0, got {threshold}")
+    return float(threshold)
+
+
 class SnakeDetectionService:
     """High-level detection service supporting images, videos, and live frames."""
 
@@ -174,9 +180,8 @@ class SnakeDetectionService:
     ) -> None:
         self._model = model
         self.model_path = model_path or config.MODEL_PATH
-        self.conf_threshold = (
-            config.CONF_THRESHOLD if conf_threshold is None else conf_threshold
-        )
+        resolved_conf = config.CONF_THRESHOLD if conf_threshold is None else conf_threshold
+        self.conf_threshold = _validate_conf_threshold(resolved_conf)
 
     @property
     def is_model_loaded(self) -> bool:
@@ -209,9 +214,9 @@ class SnakeDetectionService:
         image_format: str = "JPEG",
     ) -> ImageDetectionResult:
         """Run snake detection on a PIL Image and return structured results."""
-        threshold = self.conf_threshold if conf_threshold is None else conf_threshold
-        if not (0.0 <= threshold <= 1.0):
-            raise ValueError(f"conf_threshold must be between 0.0 and 1.0, got {threshold}")
+        threshold = _validate_conf_threshold(
+            self.conf_threshold if conf_threshold is None else conf_threshold
+        )
 
         start = time.perf_counter()
         rgb_image = image.convert("RGB")
@@ -284,7 +289,9 @@ class SnakeDetectionService:
         if frame_stride < 1:
             raise ValueError(f"frame_stride must be >= 1, got {frame_stride}")
 
-        threshold = self.conf_threshold if conf_threshold is None else conf_threshold
+        threshold = _validate_conf_threshold(
+            self.conf_threshold if conf_threshold is None else conf_threshold
+        )
         path = Path(video_path)
         if not path.is_file():
             raise FileNotFoundError(f"Video file not found: {path}")
@@ -299,22 +306,10 @@ class SnakeDetectionService:
 
         cap = cv2.VideoCapture(str(path))
         if not cap.isOpened():
+            cap.release()
             raise ValueError(f"Unable to open video file: {path}")
 
         writer = None
-        if output_path is not None:
-            out_path = Path(output_path)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
-            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
-
-        model = self.get_model()
-        model_names = getattr(model, "names", None)
-        start = time.perf_counter()
-
         frame_index = 0
         frames_processed = 0
         detections_found = 0
@@ -322,6 +317,19 @@ class SnakeDetectionService:
         frame_detections: list[dict[str, Any]] = []
 
         try:
+            if output_path is not None:
+                out_path = Path(output_path)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+                width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
+                height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
+
+            model = self.get_model()
+            model_names = getattr(model, "names", None)
+            start = time.perf_counter()
+
             while True:
                 ret, frame = cap.read()
                 if not ret:
