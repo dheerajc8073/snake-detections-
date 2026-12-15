@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -121,15 +122,20 @@ def parse_yolo_results(
             continue
 
         for box in boxes:
-            conf = _scalar(box.conf[0])
+            conf_attr = getattr(box, "conf", None)
+            xyxy_attr = getattr(box, "xyxy", None)
+            if conf_attr is None or xyxy_attr is None or len(conf_attr) == 0 or len(xyxy_attr) == 0:
+                continue
+
+            conf = _scalar(conf_attr[0])
             if conf < conf_threshold:
                 continue
 
             cls_attr = getattr(box, "cls", None)
-            cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None else 0
+            cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
             class_name = str(names.get(cls_id, "snake")) if isinstance(names, dict) else "snake"
 
-            coords = [round(_scalar(v)) for v in box.xyxy[0]]
+            coords = [round(_scalar(v)) for v in xyxy_attr[0]]
             detections.append(
                 Detection(
                     class_name=class_name,
@@ -164,7 +170,7 @@ def annotate_pil_image(image: Image.Image, detections: list[Detection]) -> Image
 
 
 def _validate_conf_threshold(threshold: float) -> float:
-    if not (0.0 <= threshold <= 1.0):
+    if isinstance(threshold, bool) or not math.isfinite(threshold) or not (0.0 <= threshold <= 1.0):
         raise ValueError(f"conf_threshold must be between 0.0 and 1.0, got {threshold}")
     return float(threshold)
 
