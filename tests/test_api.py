@@ -150,6 +150,10 @@ def test_history_export_and_clear_and_snapshot_traversal(tmp_path):
     assert del_resp.status_code == 200
     assert del_resp.json()["deleted_count"] == 1
 
-    # Path traversal must be rejected
+    # Path traversal and backslash separators must be rejected
     traversal = client.get("/snapshots/..%2Fconfig.py")
     assert traversal.status_code in (400, 404)
+
+    backslash = client.get("/snapshots/sub%5Cfile.jpg")
+    assert backslash.status_code == 400
+
