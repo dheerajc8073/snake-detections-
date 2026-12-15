@@ -156,13 +156,13 @@ class DetectionHistoryStore:
         clauses: list[str] = []
         params: list[Any] = []
 
-        if risk_level:
+        if isinstance(risk_level, str) and risk_level.strip():
             clauses.append("risk_level = ?")
-            params.append(risk_level.upper())
+            params.append(risk_level.strip().upper())
 
-        if source:
+        if isinstance(source, str) and source.strip():
             clauses.append("source = ?")
-            params.append(source)
+            params.append(source.strip())
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = (
@@ -215,13 +215,20 @@ class DetectionHistoryStore:
 
     @staticmethod
     def _escape_csv_cell(value: Any) -> Any:
-        if isinstance(value, str) and value[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+        if isinstance(value, str) and (
+            value[:1] in {"=", "+", "-", "@", "\t", "\r", "\n"}
+            or value.lstrip(" \t")[:1] in {"=", "+", "-", "@"}
+        ):
             return "'" + value
         return value
 
-    def export_csv(self) -> str:
-        """Export all detection records as a CSV string."""
-        records = self.list_detections(limit=100000, offset=0)
+    def export_csv(
+        self,
+        *,
+        risk_level: str | None = None,
+        source: str | None = None,
+    ) -> str:
+        """Export recorded detection records as a CSV string."""
         fieldnames = [
             "id",
             "created_at",
@@ -236,7 +243,21 @@ class DetectionHistoryStore:
         buffer = io.StringIO()
         writer = csv.DictWriter(buffer, fieldnames=fieldnames)
         writer.writeheader()
-        for record in records:
-            row = {k: self._escape_csv_cell(v) for k, v in record.to_dict().items()}
-            writer.writerow(row)
+        offset = 0
+        batch_size = 5000
+        while True:
+            records = self.list_detections(
+                limit=batch_size,
+                offset=offset,
+                risk_level=risk_level,
+                source=source,
+            )
+            if not records:
+                break
+            for record in records:
+                row = {k: self._escape_csv_cell(v) for k, v in record.to_dict().items()}
+                writer.writerow(row)
+            if len(records) < batch_size:
+                break
+            offset += batch_size
         return buffer.getvalue()

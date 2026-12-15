@@ -297,9 +297,16 @@ def detection_stats(request: Request) -> DetectionStatsResponse:
 
 
 @router.get("/detections/export", tags=["History"])
-def export_detection_history(request: Request) -> Response:
+def export_detection_history(
+    request: Request,
+    risk_level: str | None = Query(default=None),
+    source: str | None = Query(default=None),
+) -> Response:
     """Download recorded detection history as CSV."""
-    csv_payload = _get_history(request).export_csv()
+    csv_payload = _get_history(request).export_csv(
+        risk_level=risk_level,
+        source=source,
+    )
     return Response(
         content=csv_payload,
         media_type="text/csv",
@@ -317,7 +324,13 @@ def clear_detection_history(request: Request) -> ClearHistoryResponse:
 @router.get("/snapshots/{filename}", tags=["Snapshots"])
 def get_snapshot(filename: str) -> FileResponse:
     """Serve a saved detection snapshot safely."""
-    if Path(filename).name != filename or ".." in filename:
+    if (
+        Path(filename).name != filename
+        or "/" in filename
+        or "\\" in filename
+        or "\x00" in filename
+        or ".." in filename
+    ):
         raise HTTPException(status_code=400, detail="Invalid snapshot filename")
 
     base_dir = Path(config.DETECTIONS_FOLDER).resolve()
