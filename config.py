@@ -9,6 +9,7 @@ Version: 1.0.0
 """
 
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -41,15 +42,19 @@ def _get_int(name: str, default: int) -> int:
 
 
 def _get_float(name: str, default: float) -> float:
-    """Parse a float environment variable safely, falling back to default."""
+    """Parse a finite float environment variable safely, falling back to default."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
     try:
-        return float(raw.strip())
+        value = float(raw.strip())
     except ValueError:
         _logger.warning("Invalid float for %s=%r; using default %s", name, raw, default)
         return default
+    if not math.isfinite(value):
+        _logger.warning("Non-finite float for %s=%r; using default %s", name, raw, default)
+        return default
+    return value
 
 
 # =========================================================

@@ -48,8 +48,12 @@ def test_validate_config_catches_invalid_ranges(tmp_path):
 def test_safe_env_parsers(monkeypatch):
     monkeypatch.setenv("TEST_INT_BAD", "not_an_int")
     monkeypatch.setenv("TEST_FLOAT_BAD", "bad")
+    monkeypatch.setenv("TEST_FLOAT_NAN", "nan")
+    monkeypatch.setenv("TEST_FLOAT_INF", "inf")
     monkeypatch.setenv("TEST_BOOL_YES", "YES")
 
     assert config._get_int("TEST_INT_BAD", 42) == 42
     assert config._get_float("TEST_FLOAT_BAD", 0.75) == 0.75
+    assert config._get_float("TEST_FLOAT_NAN", 0.75) == 0.75
+    assert config._get_float("TEST_FLOAT_INF", 0.75) == 0.75
     assert config._get_bool("TEST_BOOL_YES", False) is True
