@@ -184,3 +184,20 @@ def test_service_validates_conf_and_releases_video_capture_on_model_error(tmp_pa
         service.detect_video_file(vid)
 
     fake_cap.release.assert_called_once()
+
+
+def test_validate_conf_rejects_bool_and_nan_and_skips_incomplete_boxes():
+    with pytest.raises(ValueError, match="conf_threshold"):
+        SnakeDetectionService(model=_fake_model([]), conf_threshold=True)
+
+    with pytest.raises(ValueError, match="conf_threshold"):
+        SnakeDetectionService(model=_fake_model([]), conf_threshold=float("nan"))
+
+    boxes = [
+        types.SimpleNamespace(conf=[], cls=[0], xyxy=[[0, 0, 10, 10]]),
+        types.SimpleNamespace(conf=[0.9], cls=[], xyxy=[[5, 5, 25, 25]]),
+    ]
+    parsed = parse_yolo_results([types.SimpleNamespace(boxes=boxes, names={0: "cobra"})], 0.5)
+    assert len(parsed) == 1
+    assert parsed[0].class_name == "cobra"
+
