@@ -143,3 +143,17 @@ def test_csv_export_escapes_formula_prefixes_and_concurrent_writes(tmp_path):
         )
 
     assert store.get_stats()["total_detections"] == 9
+
+    # Leading-space formula injection and filtered CSV export
+    store.record_detection(
+        source="video",
+        confidence=0.95,
+        risk_level="HIGH RISK",
+        location="  =SUM(A1)",
+    )
+    filtered_csv = store.export_csv(risk_level="HIGH RISK", source="video")
+    filtered_rows = list(csv.DictReader(io.StringIO(filtered_csv)))
+    assert len(filtered_rows) == 1
+    assert filtered_rows[0]["location"] == "'  =SUM(A1)"
+    assert len(store.list_detections(risk_level="   ", source="")) == 10
+
