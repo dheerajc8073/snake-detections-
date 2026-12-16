@@ -412,6 +412,9 @@ def main(argv=None):
     if not (0.0 <= conf_threshold <= 1.0):
         print(f"❌ --conf must be between 0.0 and 1.0, got {conf_threshold}")
         return 1
+    if args.stride < 1:
+        print(f"❌ --stride must be at least 1, got {args.stride}")
+        return 1
 
     source = str(args.source).strip()
     if source.isdigit():
@@ -423,15 +426,22 @@ def main(argv=None):
         return 0
 
     source_path = Path(source)
+    if not source_path.exists():
+        print(f"❌ Source file not found: {source_path}")
+        return 1
     suffix = source_path.suffix.lower()
     service = SnakeDetectionService(conf_threshold=conf_threshold)
 
     if suffix in IMAGE_EXTENSIONS:
-        result = service.detect_image_file(
-            source_path,
-            output_path=args.output,
-            conf_threshold=conf_threshold,
-        )
+        try:
+            result = service.detect_image_file(
+                source_path,
+                output_path=args.output,
+                conf_threshold=conf_threshold,
+            )
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            print(f"❌ Image detection failed: {exc}")
+            return 1
         if result.snake_detected:
             DetectionHistoryStore().record_detection(
                 source="image",
@@ -445,12 +455,16 @@ def main(argv=None):
         return 0
 
     if suffix in VIDEO_EXTENSIONS:
-        result = service.detect_video_file(
-            source_path,
-            output_path=args.output,
-            conf_threshold=conf_threshold,
-            frame_stride=args.stride,
-        )
+        try:
+            result = service.detect_video_file(
+                source_path,
+                output_path=args.output,
+                conf_threshold=conf_threshold,
+                frame_stride=args.stride,
+            )
+        except (FileNotFoundError, ValueError, RuntimeError) as exc:
+            print(f"❌ Video detection failed: {exc}")
+            return 1
         if result.detections_found > 0:
             DetectionHistoryStore().record_detection(
                 source="video",
