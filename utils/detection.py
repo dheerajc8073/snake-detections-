@@ -114,6 +114,8 @@ def parse_yolo_results(
     default_names: dict[int, str] | None = None,
 ) -> list[Detection]:
     """Convert Ultralytics YOLO prediction results into Detection objects."""
+    if not results:
+        return []
     detections: list[Detection] = []
     for result in results:
         names = getattr(result, "names", None) or default_names or {}
@@ -131,11 +133,15 @@ def parse_yolo_results(
             if conf < conf_threshold:
                 continue
 
+            raw_coords = xyxy_attr[0]
+            if len(raw_coords) < 4:
+                continue
+            coords = [round(_scalar(v)) for v in raw_coords[:4]]
+
             cls_attr = getattr(box, "cls", None)
             cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
             class_name = str(names.get(cls_id, "snake")) if isinstance(names, dict) else "snake"
 
-            coords = [round(_scalar(v)) for v in xyxy_attr[0]]
             detections.append(
                 Detection(
                     class_name=class_name,
@@ -155,7 +161,11 @@ def annotate_pil_image(image: Image.Image, detections: list[Detection]) -> Image
     draw = ImageDraw.Draw(annotated)
 
     for det in detections:
-        x1, y1, x2, y2 = det.bbox
+        if len(det.bbox) < 4:
+            continue
+        raw_x1, raw_y1, raw_x2, raw_y2 = det.bbox[:4]
+        x1, x2 = sorted((raw_x1, raw_x2))
+        y1, y2 = sorted((raw_y1, raw_y2))
         color = (239, 68, 68) if det.confidence > 0.90 else (245, 158, 11)
         draw.rectangle([x1, y1, x2, y2], outline=color, width=3)
 
