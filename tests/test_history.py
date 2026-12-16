@@ -157,3 +157,20 @@ def test_csv_export_escapes_formula_prefixes_and_concurrent_writes(tmp_path):
     assert filtered_rows[0]["location"] == "'  =SUM(A1)"
     assert len(store.list_detections(risk_level="   ", source="")) == 10
 
+
+def test_record_detection_validates_and_clamps_confidence_and_count(tmp_path):
+    store = DetectionHistoryStore(tmp_path / "bounds.db")
+    with pytest.raises(ValueError, match="finite"):
+        store.record_detection(source="webcam", confidence=float("nan"), risk_level="LOW RISK")
+    with pytest.raises(ValueError, match="not bool"):
+        store.record_detection(source="webcam", confidence=0.5, risk_level="LOW RISK", detections_count=True)
+
+    rec = store.record_detection(
+        source="image",
+        confidence=1.4,
+        risk_level="HIGH RISK",
+        detections_count=-3,
+    )
+    assert rec.confidence == 1.0
+    assert rec.detections_count == 0
+
