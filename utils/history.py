@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import sqlite3
 import threading
 from dataclasses import asdict, dataclass
@@ -95,6 +96,12 @@ class DetectionHistoryStore:
         created_at: str | None = None,
     ) -> DetectionRecord:
         """Persist a new detection event and return the created record."""
+        if isinstance(confidence, bool) or not math.isfinite(float(confidence)):
+            raise ValueError(f"confidence must be a finite number, got {confidence!r}")
+        if isinstance(detections_count, bool):
+            raise ValueError("detections_count must be an integer, not bool")
+        clamped_conf = round(max(0.0, min(1.0, float(confidence))), 4)
+        clamped_count = max(0, int(detections_count))
         timestamp = created_at or datetime.now(UTC).isoformat()
         resolved_location = config.LOCATION if location is None else location
 
@@ -116,9 +123,9 @@ class DetectionHistoryStore:
                 (
                     timestamp,
                     source,
-                    round(float(confidence), 4),
+                    clamped_conf,
                     risk_level,
-                    int(detections_count),
+                    clamped_count,
                     resolved_location,
                     snapshot_path,
                     1 if alert_sent else 0,
@@ -131,9 +138,9 @@ class DetectionHistoryStore:
             id=record_id,
             created_at=timestamp,
             source=source,
-            confidence=round(float(confidence), 4),
+            confidence=clamped_conf,
             risk_level=risk_level,
-            detections_count=int(detections_count),
+            detections_count=clamped_count,
             location=resolved_location,
             snapshot_path=snapshot_path,
             alert_sent=bool(alert_sent),
