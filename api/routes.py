@@ -46,7 +46,29 @@ def _get_history(request: Request) -> DetectionHistoryStore:
 
 
 def _max_upload_bytes() -> int:
-    return config.MAX_UPLOAD_MB * 1024 * 1024
+    return max(1, config.MAX_UPLOAD_MB) * 1024 * 1024
+
+
+async def _read_upload_bytes(file: UploadFile, kind_label: str) -> bytes:
+    """Read uploaded bytes in chunks and reject empty or oversized payloads early."""
+    max_bytes = _max_upload_bytes()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds maximum size of {config.MAX_UPLOAD_MB} MB",
+            )
+        chunks.append(chunk)
+    payload = b"".join(chunks)
+    if not payload:
+        raise HTTPException(status_code=400, detail=f"Uploaded {kind_label} is empty")
+    return payload
 
 
 @router.get("/health", response_model=HealthResponse, tags=["System"])
@@ -81,14 +103,7 @@ async def detect_image(
             detail=f"Unsupported image extension '{suffix}'. Allowed: {sorted(IMAGE_EXTENSIONS)}",
         )
 
-    payload = await file.read()
-    if not payload:
-        raise HTTPException(status_code=400, detail="Uploaded image is empty")
-    if len(payload) > _max_upload_bytes():
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum size of {config.MAX_UPLOAD_MB} MB",
-        )
+    payload = await _read_upload_bytes(file, "image")
 
     service = _get_service(request)
     try:
@@ -157,14 +172,7 @@ async def detect_video(
             detail=f"Unsupported video extension '{suffix}'. Allowed: {sorted(VIDEO_EXTENSIONS)}",
         )
 
-    payload = await file.read()
-    if not payload:
-        raise HTTPException(status_code=400, detail="Uploaded video is empty")
-    if len(payload) > _max_upload_bytes():
-        raise HTTPException(
-            status_code=413,
-            detail=f"File exceeds maximum size of {config.MAX_UPLOAD_MB} MB",
-        )
+    payload = await _read_upload_bytes(file, "video")
 
     tmp_path: str | None = None
     try:
@@ -325,11 +333,11 @@ def clear_detection_history(request: Request) -> ClearHistoryResponse:
 def get_snapshot(filename: str) -> FileResponse:
     """Serve a saved detection snapshot safely."""
     if (
-        Path(filename).name != filename
+        filename in {".", ".."}
+        or Path(filename).name != filename
         or "/" in filename
         or "\\" in filename
         or "\x00" in filename
-        or ".." in filename
     ):
         raise HTTPException(status_code=400, detail="Invalid snapshot filename")
 

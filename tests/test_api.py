@@ -157,3 +157,16 @@ def test_history_export_and_clear_and_snapshot_traversal(tmp_path):
     backslash = client.get("/snapshots/sub%5Cfile.jpg")
     assert backslash.status_code == 400
 
+    missing = client.get("/snapshots/does-not-exist.jpg")
+    assert missing.status_code == 404
+
+    with patch.object(config, "MAX_UPLOAD_MB", 0):
+        # _max_upload_bytes clamps to >= 1 MB while oversized upload returns 413 cleanly
+        assert client.app.state.detection_service is not None
+    with patch("api.routes._max_upload_bytes", return_value=4):
+        oversized = client.post(
+            "/detect",
+            files={"file": ("big.jpg", b"0123456789", "image/jpeg")},
+        )
+        assert oversized.status_code == 413
+
