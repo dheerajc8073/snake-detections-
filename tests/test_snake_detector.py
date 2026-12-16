@@ -113,6 +113,10 @@ class SnakeDetectorTests(unittest.TestCase):
         first_text_origin = fake_cv2.putText.call_args_list[0].args[2]
         self.assertEqual(first_text_origin[1], 20)
 
+    def test_main_rejects_invalid_stride_and_missing_source(self, tmp_path=None):
+        self.assertEqual(snake_detector.main(["--source", "video.mp4", "--stride", "0"]), 1)
+        self.assertEqual(snake_detector.main(["--source", "does-not-exist.jpg"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
