@@ -200,4 +200,13 @@ def test_validate_conf_rejects_bool_and_nan_and_skips_incomplete_boxes():
     parsed = parse_yolo_results([types.SimpleNamespace(boxes=boxes, names={0: "cobra"})], 0.5)
     assert len(parsed) == 1
     assert parsed[0].class_name == "cobra"
+    assert parse_yolo_results(None, 0.5) == []
+
+    # Inverted coordinates must not raise in Pillow rectangle rendering
+    img = Image.new("RGB", (60, 60), color=(0, 0, 0))
+    annotated = annotate_pil_image(
+        img,
+        [Detection(class_name="viper", confidence=0.92, risk_level="HIGH RISK", bbox=[40, 50, 10, 20])],
+    )
+    assert annotated.size == (60, 60)
 
