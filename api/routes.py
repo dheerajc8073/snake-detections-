@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import math
 import os
 import tempfile
 from collections.abc import Iterator
@@ -215,6 +216,8 @@ def stream_webcam(
     conf: float | None = Query(default=None, ge=0.0, le=1.0),
 ) -> StreamingResponse:
     """Stream live webcam frames with YOLOv8 snake detection as MJPEG."""
+    if conf is not None and not math.isfinite(conf):
+        raise HTTPException(status_code=400, detail="conf must be a finite number between 0.0 and 1.0")
     try:
         import cv2
     except ImportError as exc:
@@ -333,7 +336,8 @@ def clear_detection_history(request: Request) -> ClearHistoryResponse:
 def get_snapshot(filename: str) -> FileResponse:
     """Serve a saved detection snapshot safely."""
     if (
-        filename in {".", ".."}
+        not filename.strip()
+        or filename in {".", ".."}
         or Path(filename).name != filename
         or "/" in filename
         or "\\" in filename
