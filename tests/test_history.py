@@ -174,3 +174,21 @@ def test_record_detection_validates_and_clamps_confidence_and_count(tmp_path):
     assert rec.confidence == 1.0
     assert rec.detections_count == 0
 
+
+def test_history_rejects_blank_source_risk_and_boolean_pagination(tmp_path):
+    store = DetectionHistoryStore(tmp_path / "strict.db")
+    with pytest.raises(ValueError, match="source"):
+        store.record_detection(source="   ", confidence=0.8, risk_level="LOW RISK")
+    with pytest.raises(ValueError, match="risk_level"):
+        store.record_detection(source="webcam", confidence=0.8, risk_level="  ")
+
+    rec = store.record_detection(source=" webcam ", confidence=0.85, risk_level=" medium risk ")
+    assert rec.source == "webcam"
+    assert rec.risk_level == "MEDIUM RISK"
+
+    with pytest.raises(ValueError, match="limit"):
+        store.list_detections(limit=True)
+    with pytest.raises(ValueError, match="offset"):
+        store.list_detections(offset=False)
+
+
