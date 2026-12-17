@@ -170,3 +170,13 @@ def test_history_export_and_clear_and_snapshot_traversal(tmp_path):
         )
         assert oversized.status_code == 413
 
+
+def test_webcam_rejects_non_finite_conf_and_blank_snapshot_filename(tmp_path):
+    client, _ = _build_test_client(tmp_path, [])
+    resp = client.get("/webcam?conf=nan")
+    assert resp.status_code in (400, 422)
+
+    blank_snap = client.get("/snapshots/%20%20")
+    assert blank_snap.status_code == 400
+
+
