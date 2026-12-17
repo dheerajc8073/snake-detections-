@@ -27,6 +27,8 @@ VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
 
 def classify_risk(confidence: float) -> str:
     """Return a human-readable risk label for a detection confidence."""
+    if not math.isfinite(confidence):
+        return "LOW RISK"
     if confidence > 0.90:
         return "HIGH RISK"
     if confidence > 0.80:
@@ -130,13 +132,16 @@ def parse_yolo_results(
                 continue
 
             conf = _scalar(conf_attr[0])
-            if conf < conf_threshold:
+            if not math.isfinite(conf) or conf < conf_threshold:
                 continue
 
             raw_coords = xyxy_attr[0]
             if len(raw_coords) < 4:
                 continue
-            coords = [round(_scalar(v)) for v in raw_coords[:4]]
+            scalar_coords = [_scalar(v) for v in raw_coords[:4]]
+            if not all(math.isfinite(v) for v in scalar_coords):
+                continue
+            coords = [round(v) for v in scalar_coords]
 
             cls_attr = getattr(box, "cls", None)
             cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
@@ -302,7 +307,7 @@ class SnakeDetectionService:
         frame_stride: int = 1,
     ) -> VideoDetectionResult:
         """Run snake detection across frames of a video file."""
-        if frame_stride < 1:
+        if isinstance(frame_stride, bool) or frame_stride < 1:
             raise ValueError(f"frame_stride must be >= 1, got {frame_stride}")
 
         threshold = _validate_conf_threshold(
