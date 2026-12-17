@@ -96,10 +96,16 @@ class DetectionHistoryStore:
         created_at: str | None = None,
     ) -> DetectionRecord:
         """Persist a new detection event and return the created record."""
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("source must be a non-empty string")
+        if not isinstance(risk_level, str) or not risk_level.strip():
+            raise ValueError("risk_level must be a non-empty string")
         if isinstance(confidence, bool) or not math.isfinite(float(confidence)):
             raise ValueError(f"confidence must be a finite number, got {confidence!r}")
         if isinstance(detections_count, bool):
             raise ValueError("detections_count must be an integer, not bool")
+        clean_source = source.strip()
+        clean_risk = risk_level.strip().upper()
         clamped_conf = round(max(0.0, min(1.0, float(confidence))), 4)
         clamped_count = max(0, int(detections_count))
         timestamp = created_at or datetime.now(UTC).isoformat()
@@ -122,9 +128,9 @@ class DetectionHistoryStore:
                 """,
                 (
                     timestamp,
-                    source,
+                    clean_source,
                     clamped_conf,
-                    risk_level,
+                    clean_risk,
                     clamped_count,
                     resolved_location,
                     snapshot_path,
@@ -137,9 +143,9 @@ class DetectionHistoryStore:
         return DetectionRecord(
             id=record_id,
             created_at=timestamp,
-            source=source,
+            source=clean_source,
             confidence=clamped_conf,
-            risk_level=risk_level,
+            risk_level=clean_risk,
             detections_count=clamped_count,
             location=resolved_location,
             snapshot_path=snapshot_path,
@@ -155,9 +161,9 @@ class DetectionHistoryStore:
         source: str | None = None,
     ) -> list[DetectionRecord]:
         """Return detection records ordered newest-first with optional filters."""
-        if limit < 1:
+        if isinstance(limit, bool) or limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
-        if offset < 0:
+        if isinstance(offset, bool) or offset < 0:
             raise ValueError(f"offset must be >= 0, got {offset}")
 
         clauses: list[str] = []
@@ -224,7 +230,7 @@ class DetectionHistoryStore:
     def _escape_csv_cell(value: Any) -> Any:
         if isinstance(value, str) and (
             value[:1] in {"=", "+", "-", "@", "\t", "\r", "\n"}
-            or value.lstrip(" \t")[:1] in {"=", "+", "-", "@"}
+            or value.lstrip(" \t\r\n")[:1] in {"=", "+", "-", "@"}
         ):
             return "'" + value
         return value
