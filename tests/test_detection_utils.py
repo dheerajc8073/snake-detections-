@@ -210,3 +210,25 @@ def test_validate_conf_rejects_bool_and_nan_and_skips_incomplete_boxes():
     )
     assert annotated.size == (60, 60)
 
+
+def test_parse_yolo_results_skips_non_finite_and_rejects_bool_stride(tmp_path):
+    from utils.detection import classify_risk
+
+    assert classify_risk(float("nan")) == "LOW RISK"
+
+    boxes = [
+        types.SimpleNamespace(conf=[float("nan")], cls=[0], xyxy=[[10, 10, 40, 40]]),
+        types.SimpleNamespace(conf=[0.91], cls=[0], xyxy=[[10, float("inf"), 40, 40]]),
+        types.SimpleNamespace(conf=[0.92], cls=[0], xyxy=[[15, 15, 45, 45]]),
+    ]
+    parsed = parse_yolo_results([types.SimpleNamespace(boxes=boxes, names={0: "cobra"})], 0.5)
+    assert len(parsed) == 1
+    assert parsed[0].confidence == 0.92
+
+    vid = tmp_path / "vid.mp4"
+    vid.write_bytes(b"dummy")
+    service = SnakeDetectionService(model=_fake_model([]))
+    with pytest.raises(ValueError, match="frame_stride"):
+        service.detect_video_file(vid, frame_stride=True)
+
+
