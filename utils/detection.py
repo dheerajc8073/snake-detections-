@@ -110,10 +110,18 @@ def _scalar(value: Any) -> float:
     return float(value)
 
 
+def _resolve_class_name(names: Any, cls_id: int) -> str:
+    if isinstance(names, dict):
+        return str(names.get(cls_id, "snake"))
+    if isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
+        return str(names[cls_id])
+    return "snake"
+
+
 def parse_yolo_results(
     results: Any,
     conf_threshold: float,
-    default_names: dict[int, str] | None = None,
+    default_names: dict[int, str] | list[str] | tuple[str, ...] | None = None,
 ) -> list[Detection]:
     """Convert Ultralytics YOLO prediction results into Detection objects."""
     if not results:
@@ -145,7 +153,7 @@ def parse_yolo_results(
 
             cls_attr = getattr(box, "cls", None)
             cls_id = int(_scalar(cls_attr[0])) if cls_attr is not None and len(cls_attr) > 0 else 0
-            class_name = str(names.get(cls_id, "snake")) if isinstance(names, dict) else "snake"
+            class_name = _resolve_class_name(names, cls_id)
 
             detections.append(
                 Detection(
