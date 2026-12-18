@@ -232,3 +232,22 @@ def test_parse_yolo_results_skips_non_finite_and_rejects_bool_stride(tmp_path):
         service.detect_video_file(vid, frame_stride=True)
 
 
+def test_parse_yolo_results_resolves_sequence_class_names():
+    boxes = [
+        types.SimpleNamespace(conf=[0.91], cls=[1], xyxy=[[10, 10, 40, 40]]),
+        types.SimpleNamespace(conf=[0.85], cls=[5], xyxy=[[15, 15, 45, 45]]),
+    ]
+    parsed = parse_yolo_results(
+        [types.SimpleNamespace(boxes=boxes, names=["cobra", "viper"])],
+        0.5,
+    )
+    assert [d.class_name for d in parsed] == ["viper", "snake"]
+
+    parsed_default = parse_yolo_results(
+        [types.SimpleNamespace(boxes=boxes[:1], names=None)],
+        0.5,
+        default_names=("python", "krait"),
+    )
+    assert parsed_default[0].class_name == "krait"
+
+
