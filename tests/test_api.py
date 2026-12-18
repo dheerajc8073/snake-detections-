@@ -180,3 +180,28 @@ def test_webcam_rejects_non_finite_conf_and_blank_snapshot_filename(tmp_path):
     assert blank_snap.status_code == 400
 
 
+def test_read_upload_bytes_limits_read_size_to_remaining_budget(tmp_path):
+    client, _ = _build_test_client(tmp_path, [])
+    read_sizes = []
+
+    class _FakeUpload:
+        filename = "img.jpg"
+        content_type = "image/jpeg"
+
+        async def read(self, size=-1):
+            read_sizes.append(size)
+            return b"a" * max(1, size)
+
+    import asyncio
+    from fastapi import HTTPException
+    from api.routes import _read_upload_bytes
+
+    with patch("api.routes._max_upload_bytes", return_value=10):
+        try:
+            asyncio.run(_read_upload_bytes(_FakeUpload(), "image"))
+            assert False, "expected HTTPException 413"
+        except HTTPException as exc:
+            assert exc.status_code == 413
+    assert read_sizes == [11]
+
+
