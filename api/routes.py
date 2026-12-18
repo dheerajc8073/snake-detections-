@@ -56,7 +56,7 @@ async def _read_upload_bytes(file: UploadFile, kind_label: str) -> bytes:
     chunks: list[bytes] = []
     total = 0
     while True:
-        chunk = await file.read(1024 * 1024)
+        chunk = await file.read(min(1024 * 1024, max_bytes - total + 1))
         if not chunk:
             break
         total += len(chunk)
