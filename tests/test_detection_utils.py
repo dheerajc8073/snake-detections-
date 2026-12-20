@@ -251,3 +251,43 @@ def test_parse_yolo_results_resolves_sequence_class_names():
     assert parsed_default[0].class_name == "krait"
 
 
+def test_detect_video_file_handles_nan_metadata_and_none_frames(tmp_path):
+    vid = tmp_path / "nan_meta.mp4"
+    out = tmp_path / "out.mp4"
+    vid.write_bytes(b"dummy")
+
+    frames = iter([(True, None), (False, None)])
+    writer_calls = []
+
+    class _Writer:
+        def write(self, _frame):
+            writer_calls.append(True)
+
+        def release(self):
+            pass
+
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = True
+    fake_cap.get.side_effect = lambda _prop: float("nan")
+    fake_cap.read.side_effect = lambda: next(frames)
+
+    video_writer_args = []
+    fake_cv2 = types.SimpleNamespace(
+        CAP_PROP_FPS=5,
+        CAP_PROP_FRAME_WIDTH=3,
+        CAP_PROP_FRAME_HEIGHT=4,
+        VideoCapture=lambda _p: fake_cap,
+        VideoWriter_fourcc=lambda *a: 0,
+        VideoWriter=lambda path, fourcc, fps, size: video_writer_args.append((fps, size)) or _Writer(),
+    )
+
+    service = SnakeDetectionService(model=_fake_model([]))
+    with patch.dict(sys.modules, {"cv2": fake_cv2}):
+        res = service.detect_video_file(vid, output_path=out)
+
+    assert res.frames_processed == 0
+    assert video_writer_args == [(25.0, (640, 480))]
+    assert writer_calls == []
+    fake_cap.release.assert_called_once()
+
+
