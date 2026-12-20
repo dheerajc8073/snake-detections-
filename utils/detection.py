@@ -349,9 +349,12 @@ class SnakeDetectionService:
             if output_path is not None:
                 out_path = Path(output_path)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-                width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
-                height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480)
+                raw_fps = cap.get(cv2.CAP_PROP_FPS)
+                fps = float(raw_fps) if isinstance(raw_fps, (int, float)) and math.isfinite(raw_fps) and raw_fps > 0 else 25.0
+                raw_w = cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+                width = int(raw_w) if isinstance(raw_w, (int, float)) and math.isfinite(raw_w) and raw_w > 0 else 640
+                raw_h = cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+                height = int(raw_h) if isinstance(raw_h, (int, float)) and math.isfinite(raw_h) and raw_h > 0 else 480
                 fourcc = cv2.VideoWriter_fourcc(*"mp4v")
                 writer = cv2.VideoWriter(str(out_path), fourcc, fps, (width, height))
 
@@ -363,6 +366,9 @@ class SnakeDetectionService:
                 ret, frame = cap.read()
                 if not ret:
                     break
+                if frame is None:
+                    frame_index += 1
+                    continue
 
                 if frame_index % frame_stride == 0:
                     frames_processed += 1
