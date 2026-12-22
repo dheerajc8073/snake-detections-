@@ -37,6 +37,8 @@ class DetectionRecord:
 class DetectionHistoryStore:
     """Manage persistent snake detection events in SQLite."""
 
+    _EXPORT_BATCH_SIZE = 5000
+
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = Path(db_path or config.HISTORY_DB_PATH)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,11 +106,13 @@ class DetectionHistoryStore:
             raise ValueError(f"confidence must be a finite number, got {confidence!r}")
         if isinstance(detections_count, bool):
             raise ValueError("detections_count must be an integer, not bool")
+        if created_at is not None and (not isinstance(created_at, str) or not created_at.strip()):
+            raise ValueError("created_at must be a non-empty string")
         clean_source = source.strip()
         clean_risk = risk_level.strip().upper()
         clamped_conf = round(max(0.0, min(1.0, float(confidence))), 4)
         clamped_count = max(0, int(detections_count))
-        timestamp = created_at or datetime.now(UTC).isoformat()
+        timestamp = created_at.strip() if created_at is not None else datetime.now(UTC).isoformat()
         resolved_location = config.LOCATION if location is None else location
 
         with self._lock, self._connect() as conn:
@@ -152,6 +156,31 @@ class DetectionHistoryStore:
             alert_sent=bool(alert_sent),
         )
 
+    @staticmethod
+    def _build_filter_clause(
+        *,
+        risk_level: str | None = None,
+        source: str | None = None,
+        max_id: int | None = None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if isinstance(risk_level, str) and risk_level.strip():
+            clauses.append("risk_level = ?")
+            params.append(risk_level.strip().upper())
+
+        if isinstance(source, str) and source.strip():
+            clauses.append("source = ?")
+            params.append(source.strip())
+
+        if max_id is not None:
+            clauses.append("id < ?")
+            params.append(max_id)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
     def list_detections(
         self,
         *,
@@ -166,18 +195,10 @@ class DetectionHistoryStore:
         if isinstance(offset, bool) or offset < 0:
             raise ValueError(f"offset must be >= 0, got {offset}")
 
-        clauses: list[str] = []
-        params: list[Any] = []
-
-        if isinstance(risk_level, str) and risk_level.strip():
-            clauses.append("risk_level = ?")
-            params.append(risk_level.strip().upper())
-
-        if isinstance(source, str) and source.strip():
-            clauses.append("source = ?")
-            params.append(source.strip())
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where_sql, params = self._build_filter_clause(
+            risk_level=risk_level,
+            source=source,
+        )
         query = (
             f"SELECT * FROM detections {where_sql} "
             "ORDER BY id DESC LIMIT ? OFFSET ?"
@@ -256,21 +277,28 @@ class DetectionHistoryStore:
         buffer = io.StringIO()
         writer = csv.DictWriter(buffer, fieldnames=fieldnames)
         writer.writeheader()
-        offset = 0
-        batch_size = 5000
-        while True:
-            records = self.list_detections(
-                limit=batch_size,
-                offset=offset,
-                risk_level=risk_level,
-                source=source,
-            )
-            if not records:
-                break
-            for record in records:
-                row = {k: self._escape_csv_cell(v) for k, v in record.to_dict().items()}
-                writer.writerow(row)
-            if len(records) < batch_size:
-                break
-            offset += batch_size
+        last_id: int | None = None
+        batch_size = max(1, int(self._EXPORT_BATCH_SIZE))
+        with self._lock, self._connect() as conn:
+            while True:
+                where_sql, params = self._build_filter_clause(
+                    risk_level=risk_level,
+                    source=source,
+                    max_id=last_id,
+                )
+                query = (
+                    f"SELECT * FROM detections {where_sql} "
+                    "ORDER BY id DESC LIMIT ?"
+                )
+                params.append(batch_size)
+                rows = conn.execute(query, params).fetchall()
+                if not rows:
+                    break
+                for row in rows:
+                    record = self._row_to_record(row)
+                    escaped = {k: self._escape_csv_cell(v) for k, v in record.to_dict().items()}
+                    writer.writerow(escaped)
+                if len(rows) < batch_size:
+                    break
+                last_id = int(rows[-1]["id"])
         return buffer.getvalue()
