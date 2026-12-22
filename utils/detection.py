@@ -285,9 +285,11 @@ class SnakeDetectionService:
         try:
             with Image.open(io.BytesIO(image_bytes)) as img:
                 img.load()
-                return self.detect_pil_image(img, conf_threshold=conf_threshold)
-        except (UnidentifiedImageError, OSError) as exc:
+                rgb_image = img.convert("RGB")
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
             raise ValueError("Invalid or unsupported image file") from exc
+
+        return self.detect_pil_image(rgb_image, conf_threshold=conf_threshold)
 
     def detect_image_file(
         self,

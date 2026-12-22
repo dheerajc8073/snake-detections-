@@ -291,3 +291,17 @@ def test_detect_video_file_handles_nan_metadata_and_none_frames(tmp_path):
     fake_cap.release.assert_called_once()
 
 
+def test_detect_image_bytes_propagates_missing_model_and_rejects_decompression_bomb(tmp_path):
+    service = SnakeDetectionService(model=None, model_path=str(tmp_path / "missing.pt"))
+    payload = _make_jpeg_bytes()
+
+    with pytest.raises(FileNotFoundError, match="Model file not found"):
+        service.detect_image_bytes(payload)
+
+    with (
+        patch("utils.detection.Image.open", side_effect=Image.DecompressionBombError("too large")),
+        pytest.raises(ValueError, match="Invalid or unsupported image file"),
+    ):
+        service.detect_image_bytes(payload)
+
+
