@@ -205,3 +205,25 @@ def test_read_upload_bytes_limits_read_size_to_remaining_budget(tmp_path):
     assert read_sizes == [11]
 
 
+def test_detect_image_returns_503_when_model_missing_and_400_on_decompression_bomb(tmp_path):
+    service = SnakeDetectionService(model=None, model_path=str(tmp_path / "missing.pt"))
+    history = DetectionHistoryStore(tmp_path / "missing_model.db")
+    app = create_app(detection_service=service, history_store=history)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/detect",
+        files={"file": ("snake.jpg", _make_jpeg_bytes(), "image/jpeg")},
+    )
+    assert resp.status_code == 503
+    assert "Model file not found" in resp.json()["detail"]
+
+    with patch("utils.detection.Image.open", side_effect=Image.DecompressionBombError("too large")):
+        bomb_resp = client.post(
+            "/detect",
+            files={"file": ("bomb.jpg", _make_jpeg_bytes(), "image/jpeg")},
+        )
+    assert bomb_resp.status_code == 400
+    assert "Invalid or unsupported image file" in bomb_resp.json()["detail"]
+
+
