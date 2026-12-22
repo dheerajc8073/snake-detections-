@@ -192,3 +192,35 @@ def test_history_rejects_blank_source_risk_and_boolean_pagination(tmp_path):
         store.list_detections(offset=False)
 
 
+def test_export_csv_multi_batch_keyset_and_created_at_validation(tmp_path):
+    store = DetectionHistoryStore(tmp_path / "batch_export.db")
+
+    with pytest.raises(ValueError, match="created_at"):
+        store.record_detection(
+            source="webcam",
+            confidence=0.9,
+            risk_level="HIGH RISK",
+            created_at="   ",
+        )
+
+    created_ids = [
+        store.record_detection(
+            source="api-image" if i % 2 == 0 else "webcam",
+            confidence=0.81 + i * 0.02,
+            risk_level="HIGH RISK" if i >= 3 else "MEDIUM RISK",
+            created_at=f" 2026-01-0{i + 1}T00:00:00+00:00 ",
+        ).id
+        for i in range(5)
+    ]
+
+    with patch.object(store, "_EXPORT_BATCH_SIZE", 2):
+        full_csv = store.export_csv()
+        full_rows = list(csv.DictReader(io.StringIO(full_csv)))
+        assert [int(r["id"]) for r in full_rows] == list(reversed(created_ids))
+        assert full_rows[0]["created_at"] == "2026-01-05T00:00:00+00:00"
+
+        filtered_csv = store.export_csv(source="api-image")
+        filtered_rows = list(csv.DictReader(io.StringIO(filtered_csv)))
+        assert [int(r["id"]) for r in filtered_rows] == [created_ids[4], created_ids[2], created_ids[0]]
+
+
