@@ -116,6 +116,91 @@ class SnakeDetectorTests(unittest.TestCase):
     def test_main_rejects_invalid_stride_and_missing_source(self, tmp_path=None):
         self.assertEqual(snake_detector.main(["--source", "video.mp4", "--stride", "0"]), 1)
         self.assertEqual(snake_detector.main(["--source", "does-not-exist.jpg"]), 1)
+        self.assertEqual(snake_detector.main(["--source", "²"]), 1)
+
+    def test_send_telegram_redacts_bot_token_on_error(self):
+        secret_token = "123456:SECRET_TOKEN_XYZ"
+        err = requests.RequestException(
+            f"HTTPSConnectionPool: Max retries exceeded for /bot{secret_token}/sendMessage"
+        )
+        with (
+            patch.object(config, "TELEGRAM_BOT_TOKEN", secret_token),
+            patch.object(config, "TELEGRAM_CHAT_ID", "12345"),
+            patch("requests.post", side_effect=err),
+            patch("builtins.print") as mock_print,
+            patch.object(snake_detector.logger, "error") as mock_log,
+        ):
+            self.assertFalse(snake_detector.send_telegram_message("alert"))
+
+        printed = " ".join(str(a) for call in mock_print.call_args_list for a in call.args)
+        logged = " ".join(str(a) for call in mock_log.call_args_list for a in call.args)
+        self.assertNotIn(secret_token, printed)
+        self.assertNotIn(secret_token, logged)
+        self.assertIn("<REDACTED>", printed)
+
+    def test_draw_detections_skips_incomplete_and_non_finite_boxes(self):
+        fake_cv2 = types.SimpleNamespace(
+            FONT_HERSHEY_SIMPLEX=0,
+            rectangle=MagicMock(),
+            putText=MagicMock(),
+        )
+        boxes = [
+            types.SimpleNamespace(conf=[], xyxy=[[0, 0, 10, 10]]),
+            types.SimpleNamespace(conf=[float("nan")], xyxy=[[0, 0, 10, 10]]),
+            types.SimpleNamespace(conf=[0.95], xyxy=[[0, float("inf"), 10, 10]]),
+            types.SimpleNamespace(conf=[0.90], xyxy=[[10, 20, 50, 60]]),
+        ]
+        results = [
+            types.SimpleNamespace(boxes=None),
+            types.SimpleNamespace(boxes=boxes),
+        ]
+        with patch.dict(sys.modules, {"cv2": fake_cv2}):
+            self.assertEqual(snake_detector._draw_detections(object(), None), (False, 0.0))
+            detected, best_conf = snake_detector._draw_detections(object(), results, conf_threshold=0.8)
+
+        self.assertTrue(detected)
+        self.assertAlmostEqual(best_conf, 0.90)
+        self.assertEqual(fake_cv2.rectangle.call_count, 1)
+
+    def test_run_camera_loop_releases_unopened_cap_and_skips_null_frames(self):
+        unopened_cap = MagicMock()
+        unopened_cap.isOpened.return_value = False
+
+        null_then_end_cap = MagicMock()
+        null_then_end_cap.isOpened.return_value = True
+        null_then_end_cap.read.side_effect = [(True, None), (False, None)]
+
+        fake_cv2 = types.SimpleNamespace(
+            CAP_PROP_FRAME_WIDTH=3,
+            CAP_PROP_FRAME_HEIGHT=4,
+            VideoCapture=MagicMock(side_effect=[unopened_cap, null_then_end_cap]),
+            convertScaleAbs=MagicMock(),
+            destroyAllWindows=MagicMock(),
+        )
+        fake_ultralytics = types.SimpleNamespace(YOLO=MagicMock())
+        fake_pyttsx3 = types.SimpleNamespace(init=MagicMock())
+        fake_numpy = types.SimpleNamespace(array=MagicMock())
+
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "cv2": fake_cv2,
+                    "numpy": fake_numpy,
+                    "ultralytics": fake_ultralytics,
+                    "pyttsx3": fake_pyttsx3,
+                },
+            ),
+            patch.object(config, "ENABLE_VOICE_ALERT", False),
+            patch("snake_detector.DetectionHistoryStore"),
+        ):
+            with self.assertRaises(RuntimeError):
+                snake_detector._run_camera_loop(0, 0.8, no_display=True)
+            unopened_cap.release.assert_called_once()
+
+            snake_detector._run_camera_loop(0, 0.8, no_display=True)
+            fake_cv2.convertScaleAbs.assert_not_called()
+            null_then_end_cap.release.assert_called_once()
 
 
 if __name__ == "__main__":
