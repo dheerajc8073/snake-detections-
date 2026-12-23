@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -54,6 +55,15 @@ def setup_logging():
     return logger
 
 
+def _redact_telegram_token(exc):
+    """Return an exception string with any configured Telegram bot token redacted."""
+    message = str(exc)
+    token = config.TELEGRAM_BOT_TOKEN
+    if token:
+        message = message.replace(token, "<REDACTED>")
+    return message
+
+
 def send_telegram_message(message):
     """Send a text alert to the configured Telegram chat."""
     if not config.TELEGRAM_BOT_TOKEN or not config.TELEGRAM_CHAT_ID:
@@ -74,8 +84,9 @@ def send_telegram_message(message):
         logger.info("Telegram text alert sent")
         return True
     except requests.RequestException as exc:
-        print("Telegram Message Error:", exc)
-        logger.error("Telegram message error: %s", exc)
+        safe_err = _redact_telegram_token(exc)
+        print("Telegram Message Error:", safe_err)
+        logger.error("Telegram message error: %s", safe_err)
         return False
 
 
@@ -101,8 +112,9 @@ def send_telegram_photo(filepath, caption):
         logger.info("Telegram photo alert sent: %s", filepath)
         return True
     except (OSError, requests.RequestException) as exc:
-        print("Telegram Photo Error:", exc)
-        logger.error("Telegram photo error: %s", exc)
+        safe_err = _redact_telegram_token(exc)
+        print("Telegram Photo Error:", safe_err)
+        logger.error("Telegram photo error: %s", safe_err)
         return False
 
 
@@ -214,20 +226,43 @@ def _draw_detections(frame, results, conf_threshold=None):
     """Draw bounding boxes for all detections above threshold and return best confidence."""
     import cv2
 
+    if not results:
+        return False, 0.0
+
     threshold = config.CONF_THRESHOLD if conf_threshold is None else conf_threshold
     snake_detected = False
     best_conf = 0.0
 
     for result in results:
-        for box in result.boxes:
-            conf = float(box.conf[0])
-            if conf < threshold:
+        boxes = getattr(result, "boxes", None)
+        if boxes is None:
+            continue
+        for box in boxes:
+            conf_attr = getattr(box, "conf", None)
+            xyxy_attr = getattr(box, "xyxy", None)
+            if (
+                conf_attr is None
+                or xyxy_attr is None
+                or len(conf_attr) == 0
+                or len(xyxy_attr) == 0
+            ):
+                continue
+
+            conf = float(conf_attr[0])
+            if not math.isfinite(conf) or conf < threshold:
+                continue
+
+            raw_coords = xyxy_attr[0]
+            if len(raw_coords) < 4:
+                continue
+            scalar_coords = [float(v) for v in raw_coords[:4]]
+            if not all(math.isfinite(v) for v in scalar_coords):
                 continue
 
             snake_detected = True
             best_conf = max(best_conf, conf)
 
-            x1, y1, x2, y2 = map(int, box.xyxy[0])
+            x1, y1, x2, y2 = map(int, scalar_coords)
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 3)
             label_y = max(y1 - 10, 20)
             cv2.putText(
@@ -305,6 +340,7 @@ def _run_camera_loop(camera_index, conf_threshold, no_display=False):
 
     cap = cv2.VideoCapture(camera_index)
     if not cap.isOpened():
+        cap.release()
         logger.error("Unable to open camera index %s", camera_index)
         raise RuntimeError(f"Unable to open camera index {camera_index}")
 
@@ -343,6 +379,8 @@ def _run_camera_loop(camera_index, conf_threshold, no_display=False):
                 print("❌ Camera Error")
                 logger.error("Camera frame read failed")
                 break
+            if frame is None:
+                continue
 
             frame = cv2.convertScaleAbs(frame, alpha=1.2, beta=15)
             frame = cv2.filter2D(frame, -1, kernel)
@@ -417,7 +455,7 @@ def main(argv=None):
         return 1
 
     source = str(args.source).strip()
-    if source.isdigit():
+    if source.isascii() and source.isdigit():
         _run_camera_loop(
             camera_index=int(source),
             conf_threshold=conf_threshold,
