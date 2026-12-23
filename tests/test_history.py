@@ -224,3 +224,35 @@ def test_export_csv_multi_batch_keyset_and_created_at_validation(tmp_path):
         assert [int(r["id"]) for r in filtered_rows] == [created_ids[4], created_ids[2], created_ids[0]]
 
 
+def test_store_closes_sqlite_connections_after_operations_and_errors(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "closed_conns.db"
+    opened_connections = []
+    orig_connect = DetectionHistoryStore._connect
+
+    def tracked_connect(self):
+        conn = orig_connect(self)
+        opened_connections.append(conn)
+        return conn
+
+    with patch.object(DetectionHistoryStore, "_connect", tracked_connect):
+        store = DetectionHistoryStore(db_path)
+        store.record_detection(source="webcam", confidence=0.91, risk_level="HIGH RISK")
+        store.list_detections()
+        store.get_stats()
+        store.export_csv()
+        store.clear_history()
+
+        with pytest.raises(RuntimeError, match="boom"), store._connection():
+            raise RuntimeError("boom")
+
+    assert len(opened_connections) == 7
+    for conn in opened_connections:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            conn.execute("SELECT 1")
+
+    db_path.unlink()
+
+
+
