@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import math
 import sqlite3
 import threading
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,8 +53,17 @@ class DetectionHistoryStore:
         conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
+    @contextlib.contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init_schema(self) -> None:
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute(
                 """
@@ -69,7 +80,6 @@ class DetectionHistoryStore:
                 )
                 """
             )
-            conn.commit()
 
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> DetectionRecord:
@@ -115,7 +125,7 @@ class DetectionHistoryStore:
         timestamp = created_at.strip() if created_at is not None else datetime.now(UTC).isoformat()
         resolved_location = config.LOCATION if location is None else location
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO detections (
@@ -141,7 +151,6 @@ class DetectionHistoryStore:
                     1 if alert_sent else 0,
                 ),
             )
-            conn.commit()
             record_id = int(cursor.lastrowid)
 
         return DetectionRecord(
@@ -205,14 +214,14 @@ class DetectionHistoryStore:
         )
         params.extend([limit, offset])
 
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             rows = conn.execute(query, params).fetchall()
 
         return [self._row_to_record(row) for row in rows]
 
     def get_stats(self) -> dict[str, Any]:
         """Compute summary statistics across all recorded detections."""
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             row = conn.execute(
                 """
                 SELECT
@@ -242,9 +251,8 @@ class DetectionHistoryStore:
 
     def clear_history(self) -> int:
         """Delete all recorded detections and return the number of deleted rows."""
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             cursor = conn.execute("DELETE FROM detections")
-            conn.commit()
             return int(cursor.rowcount)
 
     @staticmethod
@@ -279,7 +287,7 @@ class DetectionHistoryStore:
         writer.writeheader()
         last_id: int | None = None
         batch_size = max(1, int(self._EXPORT_BATCH_SIZE))
-        with self._lock, self._connect() as conn:
+        with self._lock, self._connection() as conn:
             while True:
                 where_sql, params = self._build_filter_clause(
                     risk_level=risk_level,
