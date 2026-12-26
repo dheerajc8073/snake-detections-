@@ -1,12 +1,16 @@
+import asyncio
 import base64
 import io
 import types
 from unittest.mock import MagicMock, patch
 
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
 import config
+from api.routes import _read_upload_bytes
 from main import create_app
 from utils.detection import SnakeDetectionService
 from utils.history import DetectionHistoryStore
@@ -192,16 +196,10 @@ def test_read_upload_bytes_limits_read_size_to_remaining_budget(tmp_path):
             read_sizes.append(size)
             return b"a" * max(1, size)
 
-    import asyncio
-    from fastapi import HTTPException
-    from api.routes import _read_upload_bytes
-
     with patch("api.routes._max_upload_bytes", return_value=10):
-        try:
+        with pytest.raises(HTTPException) as exc_info:
             asyncio.run(_read_upload_bytes(_FakeUpload(), "image"))
-            assert False, "expected HTTPException 413"
-        except HTTPException as exc:
-            assert exc.status_code == 413
+        assert exc_info.value.status_code == 413
     assert read_sizes == [11]
 
 
