@@ -24,3 +24,7 @@ def test_dashboard_and_static_assets_served(tmp_path):
     js = client.get("/static/script.js")
     assert js.status_code == 200
     assert "/detect" in js.text
+    assert "cameraInFlight" in js.text
+    assert "els.webcamVideo.srcObject = null" in js.text
+    assert "Array.isArray(data.detections)" in js.text
+    assert "Failed to clear history" in js.text

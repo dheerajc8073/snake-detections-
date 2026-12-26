@@ -3,6 +3,7 @@ const state = {
   videoFile: null,
   cameraStream: null,
   cameraTimer: null,
+  cameraInFlight: false,
   serverStreamActive: false,
 };
 
@@ -110,13 +111,15 @@ async function refreshStatsAndHistory() {
 
     for (const item of rows) {
       const tr = document.createElement("tr");
+      const createdAt = typeof item.created_at === "string" ? item.created_at.replace("T", " ").slice(0, 19) : "—";
+      const confidencePct = Number.isFinite(Number(item.confidence)) ? `${Math.round(Number(item.confidence) * 100)}%` : "0%";
       const values = [
-        item.created_at.replace("T", " ").slice(0, 19),
-        item.source,
-        item.risk_level,
-        `${Math.round(item.confidence * 100)}%`,
-        String(item.detections_count),
-        item.location,
+        createdAt,
+        String(item.source || "—"),
+        String(item.risk_level || "SAFE"),
+        confidencePct,
+        String(Number(item.detections_count) || 0),
+        String(item.location || "—"),
       ];
       for (const val of values) {
         const td = document.createElement("td");
@@ -171,9 +174,12 @@ function renderImageResult(data) {
   els.resultSummary.hidden = false;
 
   els.detectionsList.innerHTML = "";
-  for (const det of data.detections) {
+  for (const det of (Array.isArray(data.detections) ? data.detections : [])) {
     const li = document.createElement("li");
-    li.textContent = `${det.class_name.toUpperCase()} • ${Math.round(det.confidence * 100)}% • ${det.risk_level} • Box [${det.bbox.join(", ")}]`;
+    const cls = String(det.class_name || "snake").toUpperCase();
+    const pct = Number.isFinite(Number(det.confidence)) ? Math.round(Number(det.confidence) * 100) : 0;
+    const bbox = Array.isArray(det.bbox) ? det.bbox.join(", ") : "";
+    li.textContent = `${cls} • ${pct}% • ${det.risk_level || "UNKNOWN"} • Box [${bbox}]`;
     els.detectionsList.appendChild(li);
   }
 
@@ -216,9 +222,11 @@ function renderVideoResult(data) {
   els.resultSummary.hidden = false;
 
   els.detectionsList.innerHTML = "";
-  for (const frameItem of data.frame_detections.slice(0, 15)) {
+  const frameList = Array.isArray(data.frame_detections) ? data.frame_detections : [];
+  for (const frameItem of frameList.slice(0, 15)) {
     const li = document.createElement("li");
-    li.textContent = `Frame #${frameItem.frame_index}: ${frameItem.detections.length} detection(s)`;
+    const detCount = Array.isArray(frameItem.detections) ? frameItem.detections.length : 0;
+    li.textContent = `Frame #${frameItem.frame_index}: ${detCount} detection(s)`;
     els.detectionsList.appendChild(li);
   }
   els.safetyBox.hidden = true;
@@ -326,10 +334,12 @@ function stopBrowserCamera() {
     clearInterval(state.cameraTimer);
     state.cameraTimer = null;
   }
+  state.cameraInFlight = false;
   if (state.cameraStream) {
     state.cameraStream.getTracks().forEach((t) => t.stop());
     state.cameraStream = null;
   }
+  els.webcamVideo.srcObject = null;
   els.webcamVideo.hidden = true;
   els.startCamBtn.disabled = false;
   els.stopCamBtn.disabled = true;
@@ -356,14 +366,19 @@ els.startCamBtn.addEventListener("click", async () => {
     els.stopCamBtn.disabled = false;
 
     const canvas = document.createElement("canvas");
-    state.cameraTimer = setInterval(async () => {
-      if (!els.webcamVideo.videoWidth) return;
+    state.cameraTimer = setInterval(() => {
+      if (!els.webcamVideo.videoWidth || state.cameraInFlight || !state.cameraStream) return;
       canvas.width = els.webcamVideo.videoWidth;
       canvas.height = els.webcamVideo.videoHeight;
       const ctx = canvas.getContext("2d");
+      if (!ctx) return;
       ctx.drawImage(els.webcamVideo, 0, 0);
+      state.cameraInFlight = true;
       canvas.toBlob(async (blob) => {
-        if (!blob) return;
+        if (!blob || !state.cameraStream) {
+          state.cameraInFlight = false;
+          return;
+        }
         const form = new FormData();
         form.append("file", blob, "frame.jpg");
         try {
@@ -371,13 +386,15 @@ els.startCamBtn.addEventListener("click", async () => {
             method: "POST",
             body: form,
           });
-          if (res.ok) {
+          if (res.ok && state.cameraStream) {
             const data = await res.json();
             renderImageResult(data);
             if (data.snake_detected) await refreshStatsAndHistory();
           }
         } catch {
           // Ignore transient frame failure
+        } finally {
+          state.cameraInFlight = false;
         }
       }, "image/jpeg", 0.85);
     }, 1500);
@@ -407,9 +424,17 @@ els.serverStreamBtn.addEventListener("click", () => {
 els.riskFilter.addEventListener("change", refreshStatsAndHistory);
 
 els.clearHistoryBtn.addEventListener("click", async () => {
-  const res = await fetch("/detections", { method: "DELETE" });
-  if (res.ok) {
+  els.clearHistoryBtn.disabled = true;
+  try {
+    const res = await fetch("/detections", { method: "DELETE" });
+    if (!res.ok) {
+      throw new Error("Failed to clear history");
+    }
     await refreshStatsAndHistory();
+  } catch (err) {
+    setBadge(err.message || "Clear history failed", "HIGH RISK");
+  } finally {
+    els.clearHistoryBtn.disabled = false;
   }
 });
 
