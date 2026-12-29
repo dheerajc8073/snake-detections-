@@ -112,7 +112,12 @@ def _scalar(value: Any) -> float:
 
 def _resolve_class_name(names: Any, cls_id: int) -> str:
     if isinstance(names, dict):
-        return str(names.get(cls_id, "snake"))
+        if cls_id in names:
+            return str(names[cls_id])
+        str_key = str(cls_id)
+        if str_key in names:
+            return str(names[str_key])
+        return "snake"
     if isinstance(names, (list, tuple)) and 0 <= cls_id < len(names):
         return str(names[cls_id])
     return "snake"
