@@ -305,3 +305,14 @@ def test_detect_image_bytes_propagates_missing_model_and_rejects_decompression_b
         service.detect_image_bytes(payload)
 
 
+def test_parse_yolo_results_supports_string_class_keys():
+    from utils.detection import parse_yolo_results
+
+    box = types.SimpleNamespace(conf=[0.91], cls=[0], xyxy=[[1, 2, 30, 40]])
+    res = types.SimpleNamespace(boxes=[box], names={"0": "viper"})
+    detections = parse_yolo_results([res], conf_threshold=0.5)
+    assert len(detections) == 1
+    assert detections[0].class_name == "viper"
+    assert detections[0].risk_level == "HIGH RISK"
+
+
