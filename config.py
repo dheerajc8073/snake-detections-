@@ -216,7 +216,7 @@ def validate_config():
         if not TELEGRAM_CHAT_ID or TELEGRAM_CHAT_ID == "your_chat_id_here":
             errors.append("❌ TELEGRAM_CHAT_ID not configured in .env file")
 
-    if not os.path.exists(MODEL_PATH):
+    if not os.path.isfile(MODEL_PATH):
         errors.append(f"❌ Model file not found: {MODEL_PATH}")
 
     if not (0.0 <= CONF_THRESHOLD <= 1.0):
