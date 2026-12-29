@@ -57,3 +57,17 @@ def test_safe_env_parsers(monkeypatch):
     assert config._get_float("TEST_FLOAT_NAN", 0.75) == 0.75
     assert config._get_float("TEST_FLOAT_INF", 0.75) == 0.75
     assert config._get_bool("TEST_BOOL_YES", False) is True
+
+
+def test_validate_config_rejects_directory_model_and_bad_api_bounds(tmp_path):
+    with (
+        patch.object(config, "ENABLE_TELEGRAM_ALERT", False),
+        patch.object(config, "ENABLE_TELEGRAM_PHOTO", False),
+        patch.object(config, "MODEL_PATH", str(tmp_path)),
+        patch.object(config, "API_PORT", 70000),
+        patch.object(config, "MAX_UPLOAD_MB", 0),
+    ):
+        errors = config.validate_config()
+        assert any("Model file not found" in err for err in errors)
+        assert any("API_PORT" in err for err in errors)
+        assert any("MAX_UPLOAD_MB" in err for err in errors)
